@@ -1,0 +1,26 @@
+# read-cookies SDK for Icon (system() + curl).
+# Daemon: node src/cli.ts serve — docs: read-cookies/docs/api.md
+procedure main()
+    # Cookie counts only (never names/values).
+    write(rc_post("/v1/cookies/count", "{\"browser\":\"chrome\"}"))
+end
+
+procedure rc_token()
+    local f, s
+    f := open(getenv("READ_COOKIES_TOKEN_FILE") | (getenv("HOME") || "/.read-cookies/token")) | return ""
+    s := (read(f) | "")
+    close(f)
+    return trim(s)
+end
+
+procedure rc_post(path, spec)
+    return system("curl -s -X POST http://127.0.0.1:7666" || path ||
+                  " -H 'content-type: application/json'" ||
+                  " -H 'authorization: Bearer " || rc_token() || "'" ||
+                  " --data-binary '" || spec || "'")
+end
+
+# Proxy an HTTP request with matching browser cookies injected server-side.
+procedure read_cookies_request(spec)
+    return rc_post("/v1/request", spec)
+end

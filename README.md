@@ -8,9 +8,9 @@ TypeScript 编写的 Agent 技能：让 Agent 能用这台 Mac 上各浏览器�
 
 **支持浏览器**：Chrome / Chrome Beta / Edge / Brave / Chromium / Arc / Opera / OperaGX / Vivaldi / Yandex / CocCoc（Chromium 系，解密）、Firefox（明文）、Safari（binarycookies 解析）。
 
-**零运行时依赖**：仅用 Node ≥ 22.18 内置能力（`node:sqlite` / `node:crypto` / `node:http`），`node src/cli.ts` 直接运行，无需 `npm install`；SDK 客户端（Python/Node/Go）同样只用各自标准库。
+**零运行时依赖**：仅用 Node ≥ 22.18 内置能力（`node:sqlite` / `node:crypto` / `node:http`），`node src/cli.ts` 直接运行，无需 `npm install`。**SDK 覆盖 100 种常用语言**（`sdk/`，59 种原生 HTTP + 41 种 curl 兜底，全部只用标准库），其中 8 种已在本机对真实 daemon 实测。
 
-快速上手见 [read-cookies/SKILL.md](read-cookies/SKILL.md)，HTTP API 文档见 [read-cookies/docs/api.md](read-cookies/docs/api.md)。
+快速上手见 [read-cookies/SKILL.md](read-cookies/SKILL.md)，HTTP API 文档见 [read-cookies/docs/api.md](read-cookies/docs/api.md)，100 语言 SDK 索引见 [read-cookies/sdk/SDK_INDEX.md](read-cookies/sdk/SDK_INDEX.md)。
 
 ### 一眼看懂
 
@@ -20,9 +20,9 @@ cd read-cookies
 # 方式一：一次性代理 —— Agent 传 URL，Cookie 在工具内注入，只返回响应
 node src/cli.ts send --url https://api.github.com/user
 
-# 方式二：常驻本地 API —— 任意语言通过 HTTP 调用（SDK 在 clients/）
+# 方式二：常驻本地 API —— 任意语言通过 HTTP 调用（100 语言 SDK 在 sdk/）
 node src/cli.ts serve &
-python3 clients/python/read_cookies_client.py request --url https://api.github.com/user
+python3 sdk/python/read_cookies_client.py request --url https://api.github.com/user
 
 # 辅助：探测 / 计数（不解密、不触发钥匙串）
 node src/cli.ts list
@@ -65,7 +65,9 @@ Agent ◀──(只有响应)─────────   ◀──────
 cd read-cookies
 npm install        # 仅安装 typescript/@types/node（开发依赖）
 npm run typecheck  # tsc --noEmit
-npm test           # node --test（36 个用例：crypto 回环、时间戳、binarycookies 编解码、Chromium 全链路、代理注入/作用域/剥离、daemon 鉴权与端到端）
+npm test           # node --test（36 个用例）
+npm run lint:sdk   # 校验 100 语言 SDK 清点/标记一致性
+npm run verify:sdk # 对装有工具链的语言做真实 daemon 实测
 ```
 
 ## License

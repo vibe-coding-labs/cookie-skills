@@ -34,11 +34,11 @@ node src/cli.ts send --url https://api.example.com/upload -X PUT --data-binary @
 node src/cli.ts serve        # 127.0.0.1:7666，token 在 ~/.read-cookies/token
 ```
 
-之后用任意语言调 `POST /v1/request`，客户端实现见 `clients/`（curl / Python / Node / Go，全部零依赖）和 `docs/api.md`（任何能发 HTTP 的语言都适用）：
+之后用任意语言调 `POST /v1/request`。`sdk/` 提供 **100 种常用语言**的零依赖客户端（`sdk/SDK_INDEX.md` 索引；curl/Python/Node/Go/Rust/Java/Swift 等 8 种已在本机对真实 daemon 实测，其余通过 `sdk/lint.mjs` 结构校验），API 契约见 `docs/api.md`——任何能发 HTTP 的语言都适用：
 
 ```bash
-python3 clients/python/read_cookies_client.py request --url https://api.github.com/user
-node clients/node/read-cookies-client.mjs request --url https://api.github.com/user
+python3 sdk/python/read_cookies_client.py request --url https://api.github.com/user
+node sdk/node/read-cookies-client.mjs request --url https://api.github.com/user
 ```
 
 ### 3. `cookies` — 直接取值（仅在用户明确要求导出值时用）

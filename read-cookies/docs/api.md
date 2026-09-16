@@ -86,7 +86,7 @@ node src/cli.ts serve            # 默认 127.0.0.1:7666，后台运行加 nohup
 
 ### curl
 
-见 [clients/curl.md](../clients/curl.md)。
+见 [sdk/curl.md](../sdk/curl.md)。
 
 ### Python（标准库）
 

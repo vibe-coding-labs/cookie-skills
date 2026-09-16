@@ -9,7 +9,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"test/*.test.ts\""
+    "test": "node --test \"test/*.test.ts\"",
+    "lint:sdk": "node sdk/lint.mjs",
+    "verify:sdk": "node sdk/verify.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
