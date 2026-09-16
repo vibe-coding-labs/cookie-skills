@@ -1,68 +1,85 @@
 ---
 name: read-cookies
-description: Read cookies stored by local browsers (Chrome, Edge, Brave, Arc, Opera, Vivaldi, Firefox, Safari) on this macOS machine, decrypt Chromium cookies via the macOS Keychain, and output them as JSON / Cookie header / Netscape format for making authenticated requests. Use when the agent needs saved login sessions, needs to replay an authenticated HTTP request with curl, wants to check a login state, or the user mentions 本机 Cookie / 浏览器 Cookie / 登录态 / 复用登录会话 / 导出 Cookie.
+description: Use cookies stored by local browsers (Chrome, Edge, Brave, Arc, Opera, Vivaldi, Firefox, Safari) on this macOS machine to make authenticated HTTP requests WITHOUT exposing cookie values to the agent — a CLI one-shot proxy (send), a local HTTP daemon with multi-language SDKs (serve + /v1/request), or value extraction when explicitly needed. Use when the agent needs saved login sessions, needs to replay an authenticated HTTP request with curl, wants to check a login state, or the user mentions 本机 Cookie / 浏览器 Cookie / 登录态 / 复用登录会话 / 带登录态请求 / 导出 Cookie.
 ---
 
-# Read Cookies（读取本机浏览器 Cookie）
+# Read Cookies（复用本机浏览器 Cookie，值不经过 Agent）
 
-让 Agent 能读取这台 Mac 上各浏览器已保存的 Cookie（含解密），用于需要登录态的场景：带凭据重放请求、检查登录状态、诊断会话问题。
+让 Agent 能复用这台 Mac 上各浏览器已保存的登录态发 HTTP 请求。**默认模式下 Cookie 只在本工具进程内解密和注入，Agent 只拿到响应**，不会进入 Agent 的上下文/日志。
 
-**只在获得用户明确授权的机器上使用。Cookie 等同于登录凭据，输出含敏感信息，不要把值写入日志、代码或对外发送。**
+**只在获得用户明确授权的机器上使用。Cookie 等同于登录凭据。**
 
 ## 前置条件
 
 - macOS + Node.js ≥ 22.18（`node src/cli.ts` 直接运行 TypeScript，无需安装依赖）
-- 首次读取 Chromium 系浏览器（Chrome/Edge/Brave/Arc…）时，macOS 会弹出**钥匙串授权对话框**——必须请用户点击"始终允许"，否则取不到解密密钥（超时 30 秒后自动跳过，不影响其他浏览器）
+- 首次解密 Chromium 系 Cookie 时，macOS 会弹出**钥匙串授权对话框**——请用户点击"始终允许"（超时 30 秒自动跳过；serve 模式只需授权一次，之后缓存）
 - Safari 数据受 macOS 保护：需在 系统设置 → 隐私与安全性 → 完全磁盘访问权限 中给宿主终端 App 授权
 
-## 用法
+## 三种用法（按推荐顺序）
 
-所有命令在 skill 目录下执行：
+### 1. `send` — 一次性代理请求（最简单）
+
+Agent 传 URL/方法/请求体，工具自己取 Cookie、注入、发请求，**只返回响应**：
 
 ```bash
-# 列出检测到的浏览器、profile 和 Cookie 数量（不触发钥匙串弹窗）
-node src/cli.ts list
-
-# 只统计匹配的条数（不解密、不触发钥匙串弹窗）——先用这个探路
-node src/cli.ts cookies --browser chrome --domain github.com --count
-
-# 取某个域名的 Cookie，输出为可直接用于 HTTP 请求的 Cookie 头
-node src/cli.ts cookies --browser chrome --domain github.com --format header
-
-# JSON 格式（默认），带名称过滤、含过期条目、脱敏
-node src/cli.ts cookies --browser chrome --domain example.com --name session --format json
-node src/cli.ts cookies --browser all --domain example.com --expired --redact
-
-# Netscape 格式，可直接喂给 curl
-node src/cli.ts cookies --browser chrome --domain example.com --format netscape > /tmp/cookies.txt
-curl -b /tmp/cookies.txt https://example.com/api/me
+node src/cli.ts send --url https://api.github.com/user
+node src/cli.ts send --url https://example.com/api -X POST --data '{"a":1}' --header "Accept: application/json" --follow
 ```
 
-选项：
+### 2. `serve` + 多语言 SDK — 常驻本地 HTTP API
+
+```bash
+node src/cli.ts serve        # 127.0.0.1:7666，token 在 ~/.read-cookies/token
+```
+
+之后用任意语言调 `POST /v1/request`，客户端实现见 `clients/`（curl / Python / Node / Go，全部零依赖）和 `docs/api.md`（任何能发 HTTP 的语言都适用）：
+
+```bash
+python3 clients/python/read_cookies_client.py request --url https://api.github.com/user
+node clients/node/read-cookies-client.mjs request --url https://api.github.com/user
+```
+
+### 3. `cookies` — 直接取值（仅在用户明确要求导出值时用）
+
+```bash
+node src/cli.ts cookies --browser chrome --domain github.com --format header
+```
+
+## 辅助命令（不解密、不触发钥匙串弹窗）
+
+```bash
+node src/cli.ts list                                                # 探测浏览器与数量
+node src/cli.ts cookies --browser chrome --domain github.com --count # 匹配条数
+```
+
+## 选项
 
 | 选项 | 说明 |
 |---|---|
 | `--browser <key\|all>` | chrome / edge / brave / arc / opera / vivaldi / chromium / firefox / safari / all（默认 all） |
-| `--domain <host>` | 按域名后缀匹配，可重复（多值 OR） |
+| `--domain <host>` | 按域名后缀匹配，可重复（cookies/count 用；send 自动按 URL 域名匹配） |
 | `--name <name>` | 精确匹配 Cookie 名，可重复 |
-| `--profile <name>` | 只读指定 profile 目录（如 `Default`、`Profile 1`） |
-| `--format <type>` | `json`（默认）/ `header` / `netscape` |
-| `--expired` | 包含已过期条目（默认过滤） |
-| `--redact` | 脱敏：值替换为 `redacted(len=N)`，适合只看结构 |
-| `--limit <n>` | 每个 profile 最多输出 n 条，按创建时间倒序（默认 1000） |
-| `--count` | 只输出条数；不解密、绝不触发钥匙串弹窗 |
+| `--profile <name>` | 只读指定 profile 目录（如 `Default`） |
+| `--format <type>` | cookies: `json`/`header`/`netscape`；send: `json`/`text` |
+| `--expired` / `--redact` / `--limit <n>` / `--count` | 含过期 / 脱敏 / 限量（默认 1000，按创建时间倒序）/ 只计数 |
+| send 专用 | `--method` `--data` `--header "K: V"` `--follow` `--max-redirects` `--timeout <秒>` `--output <文件>` |
+| serve 专用 | `--port <n>`（默认 7666）`--token-file <路径>` `--rotate-token` |
 
 ## 推荐工作流
 
-1. 先 `list` 确认浏览器与 profile；
-2. 再 `cookies --count --domain <目标>` 确认有货且不需要弹窗；
-3. 确认用户知情后，用 `--format header` 取值（此时才可能弹钥匙串对话框，请用户点"始终允许"）；
-4. 用完即弃，不要持久化 Cookie 值。
+1. `list` / `cookies --count` 探路（不解密、无弹窗）；
+2. 用 `send` 或 `serve`+SDK 发起业务请求——Cookie 不出工具；
+3. 只有当用户明确要"导出/给我 Cookie 值"时才用 `cookies`（此时值会进入 Agent 上下文，注意不要写入日志或外发）。
+
+## 安全边界（工具侧保证）
+
+- **域名作用域**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only Cookie 不发给子域，secure Cookie 不发 http），重定向逐跳重新匹配，跨域自动丢弃 `authorization`——github 的 Cookie 不可能被带去别的域名；
+- **响应剥离**：上游的 `Set-Cookie` 被丢弃（只报数量），所有端点都不返回 Cookie 名/值；
+- **本地隔离**：daemon 只监听 127.0.0.1，除 `/health` 外都要求 Bearer token（自动生成于 `~/.read-cookies/token`，0600）。
 
 ## 实现原理（借鉴 HackBrowserData 的读取链路）
 
-- **Chromium 系**：Cookie 存于 `<profile>/Network/Cookies`（SQLite，浏览器运行时被锁，先复制到临时目录再读）。`encrypted_value` 用 v10 前缀的 AES-128-CBC 加密：密钥 = PBKDF2-HMAC-SHA1(钥匙串 "Safe Storage" 条目, "saltysalt", 1003 轮, 16 字节)，IV 为 16 个 `0x20`；钥匙串条目通过 `security find-generic-password -wa <浏览器名>` 读取。Chrome 130+ 解密后明文前 32 字节是 `SHA256(host_key)`，需剥离。
-- **Firefox**：`Profiles/*/cookies.sqlite` 明文存储，直接读 `moz_cookies`。
-- **Safari**：`Cookies.binarycookies` 二进制格式，自实现解析器（无解密，但需要完全磁盘访问权限）。
+- **Chromium 系**：Cookie 存于 `<profile>/Network/Cookies`（SQLite，先复制到临时目录再读）。`encrypted_value` 用 v10 前缀 AES-128-CBC：密钥 = PBKDF2-HMAC-SHA1(钥匙串 "Safe Storage" 条目, "saltysalt", 1003 轮, 16 字节)，IV 为 16 个 `0x20`；钥匙串条目通过 `security find-generic-password -wa <浏览器名>` 读取。Chrome 130+ 解密后剥离明文前 32 字节 `SHA256(host_key)`。
+- **Firefox**：`Profiles/*/cookies.sqlite` 明文直读。**Safari**：自实现 `Cookies.binarycookies` 二进制解析。
 
-零运行时依赖：只用 Node 内置模块（`node:sqlite`、`node:crypto`、`node:child_process`）。测试：`npm install && npm test`（24 个用例）。
+零运行时依赖：只用 Node 内置模块（`node:sqlite`、`node:crypto`、`node:http`/`fetch`）。测试：`npm install && npm test`（36 个用例，含代理链路端到端）。

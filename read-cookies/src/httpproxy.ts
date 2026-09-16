@@ -1,0 +1,299 @@
+/**
+ * Cookie-scoped HTTP proxy: the agent hands us request parameters, we gather
+ * the matching cookies from local browsers, inject them, perform the request,
+ * and return ONLY the response. Cookie values never enter the response.
+ *
+ * Security properties:
+ * - Injection is host-scoped: a cookie is only attached when the request URL's
+ *   host suffix-matches the cookie's domain (and secure cookies never go to
+ *   plain http). This is enforced here, after the gatherer returns, so even a
+ *   misconfigured gatherer cannot leak cookies cross-domain.
+ * - Responses are scrubbed: Set-Cookie headers are dropped (counted only).
+ * - On redirect hops cookies are re-scoped per hop; on cross-origin hops the
+ *   agent-supplied Authorization header is dropped (browser semantics).
+ */
+import type { CookieEntry, ExtractOptions } from "./types.ts";
+import { findBrowser, BROWSERS } from "./browsers.ts";
+import { extractChromiumCookies } from "./chromium.ts";
+import { extractFirefoxCookies } from "./firefox.ts";
+import { extractSafariCookies } from "./safari.ts";
+
+import { getSafeStorageSecret } from "./keychain.ts";
+import type { SecretGetter } from "./chromium.ts";
+
+export interface ProxyRequestSpec {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string | null;
+  /** browser key or "all" (default: all) */
+  browser?: string;
+  /** profiles filter */
+  profiles?: string[];
+  includeExpired?: boolean;
+  /** default false — return 3xx to the caller instead of following */
+  followRedirects?: boolean;
+  maxRedirects?: number;
+  timeoutMs?: number;
+  /** write the raw response body to this file instead of inlining it */
+  saveTo?: string;
+}
+
+export interface CookieSourceMeta {
+  browser: string;
+  profile: string;
+  host: string;
+  /** number of cookies attached from this source (names/values NOT included) */
+  count: number;
+}
+
+export interface ProxyResponse {
+  url: string;
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  /** how many Set-Cookie headers the upstream sent (values dropped) */
+  setCookieCount: number;
+  contentType: string | null;
+  /** utf8 body when textual, null otherwise */
+  body: string | null;
+  /** base64 body for small binary responses, null otherwise */
+  bodyBase64: string | null;
+  bytes: number;
+  cookiesInjected: CookieSourceMeta[];
+  redirectChain: { status: number; location: string }[];
+  truncated: boolean;
+  elapsedMs: number;
+}
+
+/** Result of gathering cookies for one request hop. Values never leave here except inside the header. */
+export interface GatheredCookies {
+  /** candidate cookies (may be unfiltered — executeProxiedRequest re-scopes) */
+  entries: CookieEntry[];
+}
+
+export type CookieGatherer = (targetUrl: URL, spec: ProxyRequestSpec) => Promise<GatheredCookies>;
+
+const TEXTUAL_CONTENT = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|yaml|toml|csv|graphql))/i;
+const MAX_INLINE_BINARY = 1 << 20; // 1 MiB
+
+
+/** Cache keychain secrets across requests so a long-running server only prompts once per browser. */
+const secretCache = new Map<string, Promise<Buffer>>();
+
+export function cachedSecretGetter(): SecretGetter {
+  return (account: string, service: string): Promise<Buffer> => {
+    const cacheKey = `${account}\u0000${service}`;
+    let secret = secretCache.get(cacheKey);
+    if (secret === undefined) {
+      secret = getSafeStorageSecret(account, service);
+      secretCache.set(cacheKey, secret);
+      secret.catch(() => secretCache.delete(cacheKey)); // allow retry after transient failure
+    }
+    return secret;
+  };
+}
+
+/**
+ * RFC 6265 scope check. A leading dot marks a domain cookie (matches the
+ * domain and its subdomains); a host-only cookie matches exactly. Secure
+ * cookies never travel over plain http. Deliberately stricter than
+ * matchHost() — injection must not leak host-only cookies to subdomains.
+ */
+export function shouldInject(entry: CookieEntry, target: URL): boolean {
+  if (entry.secure && target.protocol !== "https:") return false;
+  const host = target.hostname.toLowerCase();
+  if (entry.host.startsWith(".")) {
+    const domain = entry.host.slice(1).toLowerCase();
+    return host === domain || host.endsWith(`.${domain}`);
+  }
+  return host === entry.host.toLowerCase();
+}
+
+/** Serialize entries into a Cookie header; longer paths first per RFC 6265. */
+export function buildCookieHeader(entries: CookieEntry[]): string {
+  const sorted = [...entries].sort((a, b) => b.path.length - a.path.length);
+  return sorted.map((c) => `${c.name}=${c.value}`).join("; ");
+}
+
+/** Group entries per source for metadata reporting (no names/values). */
+export function summarizeSources(entries: CookieEntry[]): CookieSourceMeta[] {
+  const bySource = new Map<string, CookieSourceMeta>();
+  for (const e of entries) {
+    const key = `${e.browser}\u0000${e.profile}\u0000${e.host}`;
+    const existing = bySource.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      bySource.set(key, { browser: e.browser, profile: e.profile, host: e.host, count: 1 });
+    }
+  }
+  return [...bySource.values()];
+}
+
+/** Real gatherer: pulls cookies from the selected local browsers, scoped to the target host. */
+export const browserCookieGatherer: CookieGatherer = async (target, spec): Promise<GatheredCookies> => {
+  const options: ExtractOptions = {
+    domains: [target.hostname],
+    names: [],
+    profiles: spec.profiles ?? [],
+    includeExpired: spec.includeExpired ?? false,
+    limit: 0,
+    redact: false,
+  };
+  const keys = spec.browser && spec.browser !== "all" ? [spec.browser] : BROWSERS.map((b) => b.key);
+  const entries: CookieEntry[] = [];
+  for (const key of keys) {
+    const b = findBrowser(key);
+    if (b === undefined) continue;
+    const result =
+      b.kind === "chromium"
+        ? await extractChromiumCookies(b, options, cachedSecretGetter())
+        : b.kind === "firefox"
+          ? extractFirefoxCookies(b, options)
+          : extractSafariCookies(b, options);
+    entries.push(...result.cookies);
+  }
+  const scoped = entries.filter((e) => shouldInject(e, target));
+  return { entries: scoped };
+};
+
+function isTextual(contentType: string | null): boolean {
+  if (contentType === null) return true; // empty bodies are usually textual/no-body
+  return TEXTUAL_CONTENT.test(contentType);
+}
+
+/** Drop Set-Cookie from a Headers bag (values must not reach the agent). */
+export function scrubResponseHeaders(headers: Headers): { record: Record<string, string>; setCookieCount: number } {
+  const record: Record<string, string> = {};
+  headers.forEach((value, name) => {
+    if (name.toLowerCase() === "set-cookie") return;
+    record[name] = value;
+  });
+  return { record, setCookieCount: headers.getSetCookie().length };
+}
+
+/** Strip Set-Cookie-style credentials the agent supplied; drop authorization on cross-origin hops. */
+export function headersForHop(spec: ProxyRequestSpec, hopUrl: URL, prevUrl: URL | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(spec.headers ?? {})) {
+    if (name.toLowerCase() === "cookie" || name.toLowerCase() === "cookie2") continue; // cookies are ours
+    out[name] = value;
+  }
+  if (prevUrl !== null && hopUrl.origin !== prevUrl.origin) {
+    delete out["authorization"]; // browser semantics: credentials stop at trust boundary
+  }
+  return out;
+}
+
+/** 301/302/303 switch POST/PUT/DELETE to GET and drop the body (browser behavior). */
+export function methodForRedirect(status: number, method: string): { method: string; keepBody: boolean } {
+  if (status === 307 || status === 308) return { method, keepBody: true };
+  if (status === 303 || ((status === 301 || status === 302) && method !== "GET" && method !== "HEAD")) {
+    return { method: "GET", keepBody: false };
+  }
+  return { method, keepBody: method !== "GET" && method !== "HEAD" };
+}
+
+export async function executeProxiedRequest(spec: ProxyRequestSpec, gather: CookieGatherer = browserCookieGatherer): Promise<ProxyResponse> {
+  const started = Date.now();
+  const maxRedirects = spec.maxRedirects ?? 5;
+  const timeoutMs = spec.timeoutMs ?? 30_000;
+  const method = (spec.method ?? "GET").toUpperCase();
+
+  let currentUrl: URL;
+  try {
+    currentUrl = new URL(spec.url);
+  } catch {
+    throw new Error(`invalid URL: ${spec.url}`);
+  }
+  if (currentUrl.protocol !== "http:" && currentUrl.protocol !== "https:") {
+    throw new Error(`unsupported protocol: ${currentUrl.protocol} (http/https only)`);
+  }
+
+  const redirectChain: ProxyResponse["redirectChain"] = [];
+  let sources: CookieSourceMeta[] = [];
+  let prevUrl: URL | null = null;
+  let currentMethod = method;
+  let currentBody = spec.body ?? null;
+
+  for (let hop = 0; ; hop++) {
+    if (hop > maxRedirects) {
+      throw new Error(`too many redirects (limit ${maxRedirects})`);
+    }
+    // Re-scope cookies every hop — defense in depth: the gatherer's candidates
+    // are re-filtered against THIS hop's URL, so cookies can never cross domains
+    // even if the gatherer misbehaves.
+    const candidates = (await gather(currentUrl, spec)).entries;
+    const scoped = candidates.filter((e) => shouldInject(e, currentUrl));
+    const header = buildCookieHeader(scoped);
+    sources = summarizeSources(scoped);
+    const hopHeaders = headersForHop(spec, currentUrl, prevUrl);
+    if (header !== "") {
+      hopHeaders["cookie"] = header;
+    }
+
+    const response = await fetch(currentUrl, {
+      method: currentMethod,
+      headers: hopHeaders,
+      body: currentMethod === "GET" || currentMethod === "HEAD" || !currentBody ? undefined : currentBody,
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    const isRedirect = response.status >= 300 && response.status < 400;
+    const location = response.headers.get("location");
+    if (!spec.followRedirects || !isRedirect || location === null) {
+      const { record, setCookieCount } = scrubResponseHeaders(response.headers);
+      const contentType = response.headers.get("content-type");
+      const raw = Buffer.from(await response.arrayBuffer());
+      if (spec.saveTo !== undefined) {
+        const { writeFileSync } = await import("node:fs");
+        writeFileSync(spec.saveTo, raw);
+        return {
+          url: currentUrl.toString(),
+          status: response.status,
+          statusText: response.statusText,
+          headers: record,
+          setCookieCount,
+          contentType,
+          body: null,
+          bodyBase64: null,
+          bytes: raw.length,
+          cookiesInjected: sources,
+          redirectChain,
+          truncated: false,
+          elapsedMs: Date.now() - started,
+        };
+      }
+      const textual = isTextual(contentType);
+      const truncated = raw.length > MAX_INLINE_BINARY;
+      const inline = truncated ? raw.subarray(0, MAX_INLINE_BINARY) : raw;
+      return {
+        url: currentUrl.toString(),
+        status: response.status,
+        statusText: response.statusText,
+        headers: record,
+        setCookieCount,
+        contentType,
+        body: textual ? inline.toString("utf8") : null,
+        bodyBase64: !textual && raw.length <= MAX_INLINE_BINARY ? raw.toString("base64") : null,
+        bytes: raw.length,
+        cookiesInjected: sources,
+        redirectChain,
+        truncated,
+        elapsedMs: Date.now() - started,
+      };
+    }
+
+    const scrubbed = scrubResponseHeaders(response.headers);
+    void scrubbed;
+    redirectChain.push({ status: response.status, location });
+    const next = new URL(location, currentUrl);
+    const { method: nextMethod, keepBody } = methodForRedirect(response.status, currentMethod);
+    prevUrl = currentUrl;
+    currentUrl = next;
+    currentMethod = nextMethod;
+    currentBody = keepBody ? currentBody : null;
+  }
+}

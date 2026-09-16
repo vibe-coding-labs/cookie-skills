@@ -2,28 +2,50 @@
 
 面向 AI Agent 的技能（Skills）仓库。当前包含：
 
-## read-cookies — 读取本机浏览器 Cookie
+## read-cookies — 复用本机浏览器 Cookie（值不经过 Agent）
 
-TypeScript 编写的 Agent 技能：读取这台 Mac 上各浏览器保存的 Cookie（含解密），让 Agent 能在获得授权的前提下复用本机登录态——例如带凭据重放 API 请求、检查登录状态。
+TypeScript 编写的 Agent 技能：让 Agent 能用这台 Mac 上各浏览器已保存的登录态发 HTTP 请求，而 **Cookie 只在工具进程内解密和注入，Agent 只拿到响应**。也保留显式导出 Cookie 值的能力（需用户明确要求）。
 
 **支持浏览器**：Chrome / Chrome Beta / Edge / Brave / Chromium / Arc / Opera / OperaGX / Vivaldi / Yandex / CocCoc（Chromium 系，解密）、Firefox（明文）、Safari（binarycookies 解析）。
 
-**零运行时依赖**：仅用 Node ≥ 22.18 内置能力（`node:sqlite` / `node:crypto`），`node src/cli.ts` 直接运行，无需 `npm install`。
+**零运行时依赖**：仅用 Node ≥ 22.18 内置能力（`node:sqlite` / `node:crypto` / `node:http`），`node src/cli.ts` 直接运行，无需 `npm install`；SDK 客户端（Python/Node/Go）同样只用各自标准库。
 
-快速上手见 [read-cookies/SKILL.md](read-cookies/SKILL.md)。
+快速上手见 [read-cookies/SKILL.md](read-cookies/SKILL.md)，HTTP API 文档见 [read-cookies/docs/api.md](read-cookies/docs/api.md)。
 
 ### 一眼看懂
 
 ```bash
 cd read-cookies
-node src/cli.ts list                                                # 探测浏览器与数量
-node src/cli.ts cookies --browser chrome --domain github.com --count # 计数（不解密）
-node src/cli.ts cookies --browser chrome --domain github.com --format header  # 取 Cookie 头
+
+# 方式一：一次性代理 —— Agent 传 URL，Cookie 在工具内注入，只返回响应
+node src/cli.ts send --url https://api.github.com/user
+
+# 方式二：常驻本地 API —— 任意语言通过 HTTP 调用（SDK 在 clients/）
+node src/cli.ts serve &
+python3 clients/python/read_cookies_client.py request --url https://api.github.com/user
+
+# 辅助：探测 / 计数（不解密、不触发钥匙串）
+node src/cli.ts list
+node src/cli.ts cookies --browser chrome --domain github.com --count
+
+# 显式导出值（仅在用户明确要求时）
+node src/cli.ts cookies --browser chrome --domain github.com --format header
 ```
+
+### Cookie 不经过 Agent 的原理
+
+```
+Agent ──(URL/方法/请求体)──▶ read-cookies ──(注入 Cookie)──▶ 目标网站
+Agent ◀──(只有响应)─────────   ◀──────────────────────┘
+```
+
+- **域名作用域注入**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only 不发子域、secure 不发 http）；重定向逐跳重新匹配，跨域丢弃 `authorization`；
+- **响应剥离**：上游 `Set-Cookie` 被丢弃（只报数量），所有端点不返回 Cookie 名/值；
+- **本地隔离**：daemon 只监听 127.0.0.1，Bearer token 自动生成于 `~/.read-cookies/token`（0600）。
 
 ### 安全边界
 
-- Cookie 等同登录凭据：只在你拥有/获得明确授权的机器上使用，遵守当地法律；不要把解密结果写入日志或对外传输（提供 `--redact` 脱敏模式）。
+- Cookie 等同登录凭据：只在你拥有/获得明确授权的机器上使用，遵守当地法律；显式导出值时不要写入日志或对外传输（提供 `--redact` 脱敏模式）。
 - Chromium Cookie 的解密密钥存于 macOS 钥匙串，首次读取会弹系统授权框，需用户本人确认；拒绝则只输出元数据。
 - Safari 数据受 macOS TCC 保护，需给宿主终端授予"完全磁盘访问权限"。
 
@@ -43,7 +65,7 @@ node src/cli.ts cookies --browser chrome --domain github.com --format header  # 
 cd read-cookies
 npm install        # 仅安装 typescript/@types/node（开发依赖）
 npm run typecheck  # tsc --noEmit
-npm test           # node --test（24 个用例：crypto 回环、时间戳、binarycookies 编解码、Chromium 全链路集成）
+npm test           # node --test（36 个用例：crypto 回环、时间戳、binarycookies 编解码、Chromium 全链路、代理注入/作用域/剥离、daemon 鉴权与端到端）
 ```
 
 ## License
