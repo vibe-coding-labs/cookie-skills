@@ -616,14 +616,14 @@
       "name": "C",
       "file": "c/read_cookies_client.c",
       "transport": "curl-subprocess",
-      "verified": false
+      "verified": true
     },
     {
       "id": "cpp",
       "name": "C++",
       "file": "cpp/read_cookies_client.cpp",
       "transport": "curl-subprocess",
-      "verified": false
+      "verified": true
     },
     {
       "id": "rust",

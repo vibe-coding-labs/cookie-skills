@@ -9,15 +9,20 @@
  * Requires Node >= 22.18 (native TS import of src/server.ts).
  */
 import { spawn, execSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
 
 const SDK_DIR = dirname(fileURLToPath(import.meta.url));
 const RC_DIR = dirname(SDK_DIR);
 const SECRET = "VERIFICATION_SECRET_do_not_leak";
-const TOKEN = "verify-token-0123456789abcdef";
+// C-family clients read the default token file; align the daemon token with it
+// when it exists so every transport style can be exercised against one daemon.
+const DEFAULT_TOKEN_FILE = `${process.env.HOME}/.read-cookies/token`;
+const TOKEN = existsSync(DEFAULT_TOKEN_FILE) ? readFileSync(DEFAULT_TOKEN_FILE, "utf8").trim()
+                                             : "verify-token-0123456789abcdef";
 
 const has = (cmd) => { try { execSync(`${cmd} --version >/dev/null 2>&1`); return true; } catch { return false; } };
 
@@ -68,6 +73,41 @@ const CASES = [
       `-H "authorization: Bearer ${token}" --data-binary '{"browser":"chrome"}'`] },
 ];
 
+const BUILD_CASES = [
+  { id: "java", check: has("javac"), run: (base, token, tmp) => [
+      "bash", "-c",
+      `set -e; T=${tmp}/java; mkdir -p $T; ` +
+      `javac -d $T ${join(SDK_DIR, "java", "ReadCookiesClient.java")} && ` +
+      `cd $T && READ_COOKIES_TOKEN=${token} READ_COOKIES_BASE_URL=${base} java -cp $T ReadCookiesClient`] },
+  { id: "swift", check: has("swiftc"), run: (base, token, tmp) => [
+      "bash", "-c",
+      `set -e; T=${tmp}/swift; mkdir -p $T; ` +
+      `cat > $T/main.swift <<'EOT'
+import Dispatch
+import Foundation
+let client = ReadCookiesClient()
+let sem = DispatchSemaphore(value: 0)
+Task {
+    defer { sem.signal() }
+    do { let r = try await client.count(["browser": "chrome"]); print("BODY", r) }
+    catch { print("ERR \(error)") }
+}
+sem.wait()
+EOT
+      swiftc -o $T/rcc ${join(SDK_DIR, "swift", "ReadCookiesClient.swift")} $T/main.swift && ` +
+      `READ_COOKIES_TOKEN=${token} READ_COOKIES_BASE_URL=${base} $T/rcc`] },
+  { id: "c", check: has("cc"), run: (base, token, tmp) => [
+      "bash", "-c",
+      `set -e; T=${tmp}/c; mkdir -p $T; ` +
+      `cc ${join(SDK_DIR, "c", "read_cookies_client.c")} -o $T/rcc && ` +
+      `READ_COOKIES_BASE_URL=${base} $T/rcc`] },
+  { id: "cpp", check: has("c++"), run: (base, token, tmp) => [
+      "bash", "-c",
+      `set -e; T=${tmp}/cpp; mkdir -p $T; ` +
+      `c++ -std=c++17 ${join(SDK_DIR, "cpp", "read_cookies_client.cpp")} -o $T/rcc && ` +
+      `READ_COOKIES_TOKEN=${token} READ_COOKIES_BASE_URL=${base} $T/rcc`] },
+];
+
 // Synthetic upstream: records the cookie header, returns a fixed JSON body.
 let lastCookie;
 const upstream = createServer((req, res) => {
@@ -110,6 +150,27 @@ for (const c of CASES) {
   const ok = code === 0 && !leaked && (c.validate ? c.validate(out, injected) : injected && out.includes("OK"));
   if (ok) { pass++; console.log(`pass: ${c.id}`); }
   else { fail++; console.log(`FAIL: ${c.id} exit=${code} injected=${injected} leaked=${leaked}`); console.log(`ARGS: ${JSON.stringify(args)}`); console.log(out.slice(0, 500)); }
+}
+
+for (const c of BUILD_CASES) {
+  if (!c.check) { console.log(`skip: ${c.id} (toolchain not installed)`); continue; }
+  const tmp = mkdtempSync(join(tmpdir(), "sdk-build-"));
+  try {
+    const args = c.run(base, TOKEN, tmp);
+    let out = "", code = 0;
+    await new Promise((resolve) => {
+      const child = spawn(args[0], args.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (out += d));
+      const timer = setTimeout(() => child.kill("SIGKILL"), 120000);
+      child.on("close", (status) => { clearTimeout(timer); resolve({ status: status ?? 1 }); });
+    });
+    const ok = code === 0 && out.includes("total") && !out.includes("VERIFICATION_SECRET");
+    if (ok) { pass++; console.log(`pass: ${c.id} (build+run)`); }
+    else { fail++; console.log(`FAIL: ${c.id} (build+run)\n${out.slice(0, 600)}`); }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 console.log(`\nverify: ${pass} passed, ${fail} failed`);

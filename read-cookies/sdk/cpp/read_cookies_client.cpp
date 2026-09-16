@@ -7,7 +7,10 @@
 
 class ReadCookiesClient {
 public:
-    explicit ReadCookiesClient(std::string base = "http://127.0.0.1:7666") : base_(std::move(base)) {
+    explicit ReadCookiesClient(std::string base
+        = std::getenv("READ_COOKIES_BASE_URL") ? std::getenv("READ_COOKIES_BASE_URL")
+                                               : "http://127.0.0.1:7666")
+        : base_(std::move(base)) {
         const char *env = std::getenv("READ_COOKIES_TOKEN");
         if (env) { token_ = env; }
         else if (const char *home = std::getenv("HOME")) {

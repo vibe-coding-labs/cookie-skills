@@ -51,6 +51,12 @@ public class ReadCookiesClient {
         return res.body();
     }
 
+    /** Smoke run: java ReadCookiesClient.java — prints cookie counts via /v1/cookies/count. */
+    public static void main(String[] args) throws Exception {
+        ReadCookiesClient c = new ReadCookiesClient();
+        System.out.println(c.count(Map.of("browser", "chrome")));
+    }
+
     private static String toJson(Map<String, Object> map) {
         StringBuilder sb = new StringBuilder("{");
         boolean first = true;

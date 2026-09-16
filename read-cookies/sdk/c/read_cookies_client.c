@@ -10,14 +10,16 @@
 static void post(const char *path, const char *json_body) {
     char cmd[4096];
     char token[512];
+    const char *base = getenv("READ_COOKIES_BASE_URL");
+    if (base == NULL) base = "http://127.0.0.1:7666";
     FILE *tf = popen("cat ~/.read-cookies/token 2>/dev/null || echo $READ_COOKIES_TOKEN", "r");
     size_t n = fread(token, 1, sizeof(token) - 1, tf);
     pclose(tf);
     while (n > 0 && (token[n - 1] == '\n' || token[n - 1] == ' ')) token[--n] = '\0';
     snprintf(cmd, sizeof(cmd),
-             "curl -s -X POST 'http://127.0.0.1:7666%s' "
+             "curl -s -X POST '%s%s' "
              "-H 'content-type: application/json' -H 'authorization: Bearer %s' "
-             "--data-binary '%s'", path, token, json_body);
+             "--data-binary '%s'", base, path, token, json_body);
     FILE *p = popen(cmd, "r");
     char buf[8192];
     while (fgets(buf, sizeof(buf), p)) fputs(buf, stdout);
