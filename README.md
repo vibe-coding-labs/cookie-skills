@@ -43,6 +43,17 @@ Agent ◀──(只有响应)─────────   ◀──────
 - **响应剥离**：上游 `Set-Cookie` 被丢弃（只报数量），所有端点不返回 Cookie 名/值；
 - **本地隔离**：daemon 只监听 127.0.0.1，Bearer token 自动生成于 `~/.read-cookies/token`（0600）。
 
+### 凭证治理（v1 平台能力）
+
+- **域名策略**：`policy` 子命令管理 deny/allow 与**作用域 token**（sha256 入库、明文只显示一次）——不同 Agent 可拿不同域名权限
+- **审计日志**：JSONL 落盘（token 指纹、域名、注入数），query 强制剥除，5MB 轮转，`audit show/clear`
+- **会话检查**：`check` / `POST /v1/check` 三态判定登录态，响应体强制脱敏
+- **localStorage 凭证**：`keys` 列出 key 名（无值），`send --auth-key` 把 localStorage token 注入为 Bearer（同样不出进程）
+- **便携凭证库**：`export/import`（AES-256-GCM + scrypt，export 需 `--confirm`），导入后成为 daemon 注入源
+- **保活调度**：`keepalive` 周期性保活会话，失败指数退避，结果进审计
+- **MCP server**：`node src/cli.ts mcp`——`proxy_request/count/check` 三个工具，MCP 原生 Agent 免写代码
+- **生命周期**：`status/stop`（pid 文件）、`install-service`（LaunchAgent 开机常驻）
+
 ### 安全边界
 
 - Cookie 等同登录凭据：只在你拥有/获得明确授权的机器上使用，遵守当地法律；显式导出值时不要写入日志或对外传输（提供 `--redact` 脱敏模式）。

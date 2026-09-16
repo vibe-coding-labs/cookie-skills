@@ -64,7 +64,32 @@ node src/cli.ts serve            # 默认 127.0.0.1:7666，后台运行加 nohup
 
 **注入作用域（安全属性）**：只有当请求 URL 的 host 后缀匹配 Cookie 的域、且 secure Cookie 不发给 http 时才注入；重定向跨域时 `authorization` 头会被丢弃（与浏览器语义一致）。即使某个浏览器里存了 github.com 的 Cookie，请求别的域名也不会带上。
 
-错误：请求体非法 → 400；目标请求失败（超时、DNS、重定向超限）→ 502 + `{"error": "..."}`；鉴权失败 → 401。
+错误：请求体非法 → 400；目标请求失败（超时、DNS、重定向超限）→ 502 + `{"error": "..."}`；鉴权失败 → 401；**策略拒绝 → 403**。
+
+### 域名策略与 Token 作用域
+
+daemon 启动时读取 `~/.read-cookies/policy.json`（缺失 = 放行一切，按需收紧）：
+
+```json
+{
+  "version": 1,
+  "default": "allow",
+  "deny": ["*.bank.com", "gov.cn"],
+  "allow": ["github.com"],
+  "tokens": [
+    { "name": "ci", "tokenHash": "<sha256>", "domains": ["github.com"] }
+  ]
+}
+```
+
+- 判定顺序：显式 deny > token 作用域 > 显式 allow > default；
+- 管理 token（token 文件）全量访问；`policy token add` 签发的**作用域 token** 只能访问其域名清单，且调 `/v1/cookies/count` 必须带 `domain`；
+- CLI 管理：`policy show | set-default | allow | deny | remove | token add/list/remove`；
+- 401 = 未认证（未知 token），403 = 已认证但被策略拒绝。
+
+### 审计日志
+
+`~/.read-cookies/audit.log`（JSONL，5MB 轮转保留一代，0600）：每次凭证触碰记录时间、token 指纹（sha256 前 12 位）、token 名、**host + 路径（query 强制剥除）**、注入 Cookie 数、状态。绝不记录 Cookie 名/值。CLI：`audit show [--limit N] | audit clear`；`READ_COOKIES_DISABLE_AUDIT=1` 可关闭（不建议）。
 
 ### 响应头语义
 
@@ -74,6 +99,16 @@ node src/cli.ts serve            # 默认 127.0.0.1:7666，后台运行加 nohup
 
 - daemon 请求体上限 10 MiB（`/v1/request` 的 JSON 本体）；响应内联超过 1 MiB 会截断（`truncated: true`），大文件走 `saveTo`/CLI `--output` 落盘
 - 出站代理：暂不支持 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量，请求从本机直连目标
+
+### POST /v1/check
+
+会话健康检查：代理一次轻量请求并按显式规则判定登录态，返回**三态**结果（true/false/null），不携带响应体原文。
+
+请求体：`{url（必填）, browser?, profiles?, expectStatus?=200, indicators?: string[], notIndicators?: string[], followRedirects?=true}`
+
+响应：`{url, finalUrl, httpStatus, redirects, loggedIn, matched, failed, facts:{contentType, setCookieCount, bytes, cookiesInjected, errors}}`
+
+无规则时 `loggedIn` 为 null（工具拒绝猜测登录态）。响应体已强制脱敏。
 
 ### POST /v1/cookies/count
 

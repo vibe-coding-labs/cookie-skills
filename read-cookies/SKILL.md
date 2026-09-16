@@ -73,6 +73,28 @@ node src/cli.ts cookies --browser chrome --domain github.com --count # 匹配条
 2. 用 `send` 或 `serve`+SDK 发起业务请求——Cookie 不出工具；
 3. 只有当用户明确要"导出/给我 Cookie 值"时才用 `cookies`（此时值会进入 Agent 上下文，注意不要写入日志或外发）。
 
+## 凭证平台能力（治理层）
+
+```bash
+node src/cli.ts policy deny "*.bank.cn"        # 域名策略：deny 优先于一切
+node src/cli.ts policy token add ci --domains github.com   # 签发只限 github.com 的作用域 token
+node src/cli.ts audit show --limit 20          # 审计：token 指纹/域名/注入数（无 Cookie 值，query 已剥除）
+node src/cli.ts check --url https://github.com/notifications --indicator github   # 会话存活三态判定
+node src/cli.ts keys --browser chrome --auth-origin https://example.com           # localStorage 凭证 key 名（无值）
+node src/cli.ts send --url https://api.example.com/me --auth-key auth_token --auth-origin https://example.com  # localStorage 凭证注入为 Bearer
+node src/cli.ts export --domain github.com --confirm --passphrase p --out out.json   # 加密便携导出
+node src/cli.ts import --in out.json --passphrase p     # 导入本机加密凭证库（可作为注入源）
+node src/cli.ts keepalive add --name gh --url https://github.com --interval 60        # 会话保活（daemon 执行）
+node src/cli.ts status / stop               # daemon 生命周期（pid 文件）
+node src/cli.ts install-service             # LaunchAgent 开机常驻（uninstall-service 反向）
+node src/cli.ts mcp                         # MCP stdio server：tools = proxy_request/count/check
+```
+
+- **策略判定顺序**：显式 deny > token 作用域 > 显式 allow > default；401=未知 token，403=已认证但被拒；
+- **审计**：JSONL、5MB 轮转、0600，绝不记录 Cookie 名/值，URL query 强制剥除；
+- **MCP**：`node src/cli.ts mcp` 提供三个工具（proxy_request/count/check），进程边界即授权，同样走策略与审计；
+- **便携库**：`store.json` AES-256-GCM 加密落盘，密钥优先存登录钥匙串（`security` 一次性授权）；export 需要 `--confirm`。
+
 ## 安全边界（工具侧保证）
 
 - **域名作用域**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only Cookie 不发给子域，secure Cookie 不发 http），重定向逐跳重新匹配，跨域自动丢弃 `authorization`——github 的 Cookie 不可能被带去别的域名；

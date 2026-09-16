@@ -16,9 +16,19 @@ import { BROWSERS, findBrowser, chromiumCookieDbPaths } from "./browsers.ts";
 import { countChromiumCookies, extractChromiumCookies, countChromiumCookiesMatching } from "./chromium.ts";
 import { firefoxProfileDbPaths, countFirefoxCookies, extractFirefoxCookies } from "./firefox.ts";
 import { safariCookiePath, countSafariCookies, extractSafariCookies } from "./safari.ts";
-import { readFileSync } from "node:fs";
-import { executeProxiedRequest, type ProxyRequestSpec, type ProxyResponse } from "./httpproxy.ts";
-import { startServer, DEFAULT_PORT, DEFAULT_TOKEN_FILE } from "./server.ts";
+import { executeProxiedRequest, browserCookieGatherer, type ProxyRequestSpec, type ProxyResponse } from "./httpproxy.ts";
+import { startServer, countCookies, DEFAULT_PORT, DEFAULT_TOKEN_FILE } from "./server.ts";
+import { loadPolicy, savePolicy, createScopedToken, tokenFingerprint } from "./policy.ts";
+import { AuditLog } from "./audit.ts";
+import { evaluateCheck } from "./sessioncheck.ts";
+import { scanLocalStorage } from "./localstorage.ts";
+import { addEntries, loadStore, saveStore, getStoreKey, encryptWithPassphrase, decryptWithPassphrase, type StoreEntry, type EncryptedFile } from "./portablestore.ts";
+import { loadConfig, saveConfig, addJob, removeJob, startScheduler } from "./keepalive.ts";
+import { installService, uninstallService } from "./launchd.ts";
+import { startMcpServer } from "./mcp.ts";
+import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { homedir } from "node:os";
 
 interface CliArgs {
   command: string;
@@ -46,6 +56,23 @@ interface CliArgs {
   port: number;
   tokenFile: string;
   rotateToken: boolean;
+  expectStatus: number | null;
+  indicators: string[];
+  notIndicators: string[];
+  authKey: string | null;
+  authOrigin: string | null;
+  authBrowser: string | null;
+  domainsScope: string[];
+  tokenName: string | null;
+  out2: string | null;
+  inFile: string | null;
+  passphrase: string | null;
+  jobName: string | null;
+  intervalMinutes: number;
+  confirm: boolean;
+  servicePort: number;
+  jobUrl: string | null;
+  jobBrowser: string;
 }
 
 const USAGE = `read-cookies — use cookies stored by local browsers on this Mac (for AI agents)
@@ -62,7 +89,19 @@ Commands:
   send      perform an HTTP request with matching cookies injected here;
             only the response is printed — cookie values never reach you
   serve     run the local cookie-proxy daemon (127.0.0.1) with a JSON API;
-            pair with the SDK clients in clients/ and docs/api.md
+            pair with the SDK clients in sdk/ and docs/api.md
+  check     is the login session still usable? tri-state result, no secrets
+  status    show daemon/policy/store/keepalive state
+  stop      stop a running daemon
+  policy    domain allow/deny + scoped API tokens (policy show/token add ...)
+  audit     show|clear the audit log (token fp, host, counts — no values)
+  keys      list localStorage credential key names for an origin (no values)
+  export    write cookies to a portable file (--passphrase to encrypt)
+  import    import a portable export into the encrypted local store
+  keepalive add|remove|list periodic session keep-alive jobs
+  install-service / uninstall-service
+            run the daemon via macOS LaunchAgent (login autostart)
+  mcp       run as an MCP (Model Context Protocol) stdio server
 
 Options (cookies/list):
   --browser <key|all>    browser to read: chrome, edge, brave, arc, opera, vivaldi,
@@ -93,6 +132,38 @@ Options (serve):
   --port <n>             listen port (default: ${DEFAULT_PORT})
   --token-file <path>    bearer token file (default: ${DEFAULT_TOKEN_FILE})
   --rotate-token         generate a fresh token on start
+  (re-running serve while a daemon is up reports it instead of double-binding)
+
+Options (check):
+  --url <url>            endpoint to probe (required)
+  --expect-status <n>    expected HTTP status (default 200)
+  --indicator <text>     substring required in the body (repeatable)
+  --not-indicator <txt>  substring that must be absent (repeatable)
+
+Options (keys):
+  --auth-origin <origin> origin to scan, e.g. https://example.com (required)
+  --browser <key>        Chromium-family browser (default: chrome)
+  Lists localStorage key NAMES only — values are injected server-side via
+  send --auth-key <key> [--auth-origin <origin>]
+
+Options (export/import):
+  --domains <a,b>        scope (export)
+  --passphrase <p>       encrypt the portable export (AES-256-GCM + scrypt)
+  --output <file>        export/import file (default: read-cookies-export.json)
+  export requires --confirm (it moves credentials)
+
+Options (policy):
+  policy show
+  policy set-default <allow|deny>
+  policy allow|deny|remove <domain>
+  policy token add <name> --domains a.com,b.com   (prints the token once)
+  policy token list | policy token remove <name>
+
+Options (audit / keepalive / services):
+  audit show [--limit <n>] | audit clear
+  keepalive add --url <u> --name <n> --interval <min> [--indicator <text>]
+  keepalive list | keepalive remove --name <n>
+  install-service --service-port <n> | uninstall-service
 
 Notes:
   * send/serve are the recommended interface: cookies stay inside this tool.
@@ -129,6 +200,23 @@ function parseArgs(argv: string[]): CliArgs {
     jsonFlag: false,
     params: [],
     headers: [],
+    expectStatus: null,
+    indicators: [],
+    notIndicators: [],
+    authKey: null,
+    authOrigin: null,
+    authBrowser: null,
+    domainsScope: [],
+    tokenName: null,
+    out2: null,
+    inFile: null,
+    passphrase: null,
+    jobName: null,
+    intervalMinutes: 30,
+    confirm: false,
+    servicePort: DEFAULT_PORT,
+    jobUrl: null,
+    jobBrowser: "all",
     follow: false,
     maxRedirects: 5,
     timeoutSec: 30,
@@ -242,6 +330,9 @@ function parseArgs(argv: string[]): CliArgs {
       case "-o":
         args.output = next();
         break;
+      case "--in":
+        args.inFile = next();
+        break;
       case "--port": {
         const n = Number(next());
         if (!Number.isInteger(n) || n <= 0 || n > 65535) {
@@ -256,6 +347,58 @@ function parseArgs(argv: string[]): CliArgs {
       case "--rotate-token":
         args.rotateToken = true;
         break;
+      case "--expect-status": {
+        const n = Number(next());
+        if (!Number.isInteger(n) || n < 100 || n > 599) throw new UsageError("--expect-status expects 100..599");
+        args.expectStatus = n;
+        break;
+      }
+      case "--indicator":
+        args.indicators.push(next());
+        break;
+      case "--not-indicator":
+        args.notIndicators.push(next());
+        break;
+      case "--auth-key":
+        args.authKey = next();
+        break;
+      case "--auth-origin":
+        args.authOrigin = next();
+        break;
+      case "--auth-browser":
+        args.authBrowser = next();
+        break;
+      case "--domains":
+        for (const d of next().split(",")) {
+          const t = d.trim();
+          if (t !== "") args.domainsScope.push(t);
+        }
+        break;
+      case "--token-name":
+        args.tokenName = next();
+        break;
+      case "--passphrase":
+        args.passphrase = next();
+        break;
+      case "--confirm":
+        args.confirm = true;
+        break;
+      case "--job":
+        args.jobName = next();
+        break;
+      case "--interval": {
+        const n = Number(next());
+        if (!Number.isInteger(n) || n < 5) throw new UsageError("--interval expects minutes >= 5");
+        args.intervalMinutes = n;
+        break;
+      }
+      case "--service-port":
+      case "--service-port-int": {
+        const n = Number(next());
+        if (!Number.isInteger(n) || n <= 0 || n > 65535) throw new UsageError("--service-port expects 1..65535");
+        args.servicePort = n;
+        break;
+      }
       case "--help":
       case "-h":
         args.help = true;
@@ -267,13 +410,16 @@ function parseArgs(argv: string[]): CliArgs {
         positional.push(arg);
     }
   }
+  if (args.help) return args;
   if (args.command === "") {
     if (positional.length === 0) {
-      throw new UsageError("missing command (list | cookies | send | serve)");
+      throw new UsageError("missing command (run with --help for the list)");
     }
     const cmd = positional[0] ?? "";
-    if (cmd !== "list" && cmd !== "cookies" && cmd !== "send" && cmd !== "serve") {
-      throw new UsageError(`unknown command "${cmd}" (expected list | cookies | send | serve)`);
+    const KNOWN = ["list", "cookies", "send", "serve", "check", "status", "stop",
+      "policy", "audit", "keys", "export", "import", "keepalive", "install-service", "uninstall-service", "mcp"];
+    if (!KNOWN.includes(cmd)) {
+      throw new UsageError(`unknown command "${cmd}" (expected: ${KNOWN.join(" | ")})`);
     }
     args.command = cmd;
   }
@@ -443,12 +589,17 @@ function specFor(args: CliArgs): ProxyRequestSpec {
   } else if (args.data !== null && args.data.startsWith("@")) {
     args.data = readFileSync(args.data.slice(1), "utf8");
   }
+  const auth = args.authKey !== null
+    ? { source: "local-storage" as const, origin: args.authOrigin ?? args.url, key: args.authKey, browser: args.authBrowser ?? undefined }
+    : undefined;
   return {
     url: args.url,
     method: args.method,
     headers,
     params: args.params.length > 0 ? args.params : undefined,
     bodyBase64,
+    auth,
+    redactResponse: args.redact,
     browser: args.browser,
     profiles: args.profiles,
     includeExpired: args.includeExpired,
@@ -478,8 +629,16 @@ function formatText(response: ProxyResponse): string {
   return lines.join("\n");
 }
 
+/** Real injector: reads the credential from the browser's localStorage. */
+async function localCredentialInjector(auth: NonNullable<ProxyRequestSpec["auth"]>): Promise<string | null> {
+  const b = findBrowser(auth.browser ?? "chrome");
+  if (b === undefined || b.kind !== "chromium") return null;
+  return scanLocalStorage(b.userDataDir, auth.origin)
+    .keys.find((k) => k.key === auth.key)?.value ?? null;
+}
+
 async function runSend(args: CliArgs): Promise<number> {
-  const response = await executeProxiedRequest(specFor(args));
+  const response = await executeProxiedRequest(specFor(args), browserCookieGatherer, localCredentialInjector);
   if (args.format === "text") {
     process.stdout.write(`${formatText(response)}\n`);
   } else {
@@ -488,19 +647,334 @@ async function runSend(args: CliArgs): Promise<number> {
   return response.status < 400 ? 0 : 1;
 }
 
+
+
+// ============ credential platform commands ============
+
+const PID_FILE = existsSync("/Users/x") ? "" : join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "daemon.json");
+
+function readPid(): { pid: number; port: number; startedAt: string } | null {
+  if (!existsSync(PID_FILE)) return null;
+  try {
+    const info = JSON.parse(readFileSync(PID_FILE, "utf8"));
+    try {
+      process.kill(info.pid, 0);
+      return info;
+    } catch {
+      return null; // stale
+    }
+  } catch {
+    return null;
+  }
+}
+
+function writePid(port: number): void {
+  const dir = dirname(PID_FILE);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(PID_FILE, JSON.stringify({ pid: process.pid, port, startedAt: new Date().toISOString() }) + "\n");
+}
+
+function localPolicy() {
+  return loadPolicy(process.env.READ_COOKIES_POLICY_FILE);
+}
+
+function runPolicy(args: CliArgs): number {
+  const policy = localPolicy();
+  const sub = positionalArg(1);
+  const out = (o: unknown): void => {
+    process.stdout.write(JSON.stringify(o, null, 2) + "\n");
+  };
+  if (sub === "show" || sub === undefined) {
+    out(policy);
+    return 0;
+  }
+  const mutate = (fn: (p: ReturnType<typeof localPolicy>) => ReturnType<typeof localPolicy>): number => {
+    const next = fn(loadPolicy(process.env.READ_COOKIES_POLICY_FILE));
+    savePolicy(next, process.env.READ_COOKIES_POLICY_FILE);
+    out(next);
+    return 0;
+  };
+  switch (sub) {
+    case "set-default": {
+      const v = positionalArg(2);
+      if (v !== "allow" && v !== "deny") throw new UsageError("policy set-default expects allow|deny");
+      return mutate((p2) => ({ ...p2, default: v }));
+    }
+    case "allow":
+      return mutate((p2) => ({ ...p2, allow: [...new Set([...p2.allow, positionalArg(2)])] }));
+    case "deny":
+      return mutate((p2) => ({ ...p2, deny: [...new Set([...p2.deny, positionalArg(2)])] }));
+    case "remove": {
+      const d = positionalArg(2);
+      return mutate((p2) => ({ ...p2, allow: p2.allow.filter((x) => x !== d), deny: p2.deny.filter((x) => x !== d) }));
+    }
+    case "token": {
+      const op = positionalArg(2);
+      if (op === "add") {
+        const name = positionalArg(3);
+        if (args.domainsScope.length === 0) throw new UsageError("policy token add requires --domains a.com,b.com");
+        const { policy: next, token } = createScopedToken(loadPolicy(process.env.READ_COOKIES_POLICY_FILE), name, args.domainsScope);
+        savePolicy(next, process.env.READ_COOKIES_POLICY_FILE);
+        out({ name, domains: args.domainsScope, token, note: "shown once; stored only as sha256" });
+        return 0;
+      }
+      if (op === "list") { out(policy.tokens); return 0; }
+      if (op === "remove") {
+        const name = positionalArg(3);
+        return mutate((p2) => ({ ...p2, tokens: p2.tokens.filter((t) => t.name !== name) }));
+      }
+      throw new UsageError("policy token add|list|remove");
+    }
+    default:
+      throw new UsageError("policy show|set-default|allow|deny|remove|token");
+  }
+}
+
+function positionalArg(index: number): string {
+  // positional args come after the command: e.g. `policy allow github.com`
+  const positional = process.argv.slice(2).filter((a, i, arr) => {
+    if (!a.startsWith("--")) {
+      // skip values consumed by flags
+      const prev = arr[i - 1];
+      if (prev !== undefined && prev.startsWith("--")) return false;
+      return true;
+    }
+    return false;
+  });
+  const v = positional[index];
+  if (v === undefined) throw new UsageError(`missing argument #${index}`);
+  return v;
+}
+
+function runAudit(args: CliArgs): number {
+  const log = new AuditLog();
+  if (positionalArg(1) === "clear") {
+    log.clear();
+    process.stdout.write("audit log cleared\n");
+    return 0;
+  }
+  const events = log.read(args.limit);
+  process.stdout.write(JSON.stringify(events, null, 2) + "\n");
+  return 0;
+}
+
+async function runCheck(args: CliArgs): Promise<number> {
+  if (args.url === "") throw new UsageError("check requires --url <url>");
+  const rules = {
+    expectStatus: args.expectStatus ?? 200,
+    indicators: args.indicators,
+    notIndicators: args.notIndicators,
+  };
+  const response = await executeProxiedRequest({
+    url: args.url, browser: args.browser, profiles: args.profiles,
+    followRedirects: true, redactResponse: true,
+  });
+  const result = evaluateCheck(response, rules);
+  process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+  return result.loggedIn === false ? 1 : 0;
+}
+
+function runKeys(args: CliArgs): number {
+  if (args.authOrigin === null) throw new UsageError("keys requires --auth-origin <origin>");
+  const b = findBrowser(args.browser);
+  if (b === undefined || b.kind !== "chromium") throw new UsageError("keys requires a Chromium-family --browser");
+  const { keys, corruptBlocks, filesScanned } = scanLocalStorage(b.userDataDir, args.authOrigin);
+  const out = args.redact
+    ? keys.map((k) => ({ key: k.key, source: k.source }))
+    : keys;
+  process.stdout.write(JSON.stringify({ origin: args.authOrigin, filesScanned, corruptBlocks, keys: out }, null, 2) + "\n");
+  return 0;
+}
+
+async function runExport(args: CliArgs): Promise<number> {
+  if (!args.confirm) throw new UsageError("export moves credentials — pass --confirm to acknowledge");
+  const options = { domains: args.domains, names: [], profiles: args.profiles, includeExpired: args.includeExpired, limit: 0, redact: false };
+  const entries: StoreEntry[] = [];
+  for (const b of selectBrowsers(args.browser)) {
+    const found = await collectBrowserCookies(b, options);
+    for (const c of found) {
+      entries.push({
+        host: c.host, name: c.name, value: c.value, path: c.path,
+        secure: c.secure, httpOnly: c.httpOnly, expiresAt: c.expiresAt,
+        importedFrom: `${b.key}/${c.profile}`, importedAt: new Date().toISOString(),
+      });
+    }
+  }
+  const out = args.output ?? "read-cookies-export.json";
+  if (args.passphrase !== null && args.passphrase !== "") {
+    const enc = encryptWithPassphrase(entries, args.passphrase);
+    writeFileSync(out, JSON.stringify(enc, null, 2) + "\n");
+    process.stdout.write(JSON.stringify({ exported: entries.length, file: out, encrypted: true }) + "\n");
+    new AuditLog().write({ event: "export", detail: `${entries.length} cookies -> ${out} (encrypted)` });
+    return 0;
+  }
+  writeFileSync(out, JSON.stringify(entries, null, 2) + "\n");
+  process.stdout.write(JSON.stringify({ exported: entries.length, file: out, note: "plaintext JSON — protect or delete the file" }) + "\n");
+  new AuditLog().write({ event: "export", host: args.domains[0], detail: `${entries.length} cookies -> ${out}` });
+  return 0;
+}
+
+async function collectBrowserCookies(b: (typeof BROWSERS)[number], options: ExtractOptions): Promise<CookieEntry[]> {
+  if (b.kind === "chromium") {
+    const { cookies } = await extractChromiumCookies(b, options);
+    return cookies;
+  }
+  if (b.kind === "firefox") return extractFirefoxCookies(b, options).cookies;
+  return extractSafariCookies(b, options).cookies;
+}
+
+function runImport(args: CliArgs): number {
+  const src = args.inFile ?? "read-cookies-export.json";
+  const parsed = JSON.parse(readFileSync(src, "utf8")) as
+    | { kdf: "scrypt" }
+    | { host: string; name: string; value: string; path: string; secure: boolean; httpOnly: boolean; expiresAt: string | null; importedFrom?: string }[];
+  let raw: { host: string; name: string; value: string; path: string; secure: boolean; httpOnly: boolean; expiresAt: string | null; importedFrom?: string }[];
+  if (!Array.isArray(parsed) && (parsed as { kdf: "scrypt" }).kdf === "scrypt") {
+    if (args.passphrase === null || args.passphrase === "") {
+      throw new UsageError("this export is passphrase-encrypted; pass --passphrase");
+    }
+    raw = decryptWithPassphrase(parsed as unknown as EncryptedFile, args.passphrase);
+  } else {
+    raw = parsed as typeof raw;
+  }
+  let added = 0;
+  const now = new Date().toISOString();
+  for (const e of raw) {
+    added += addEntries([{
+      host: e.host, name: e.name, value: e.value, path: e.path,
+      secure: e.secure, httpOnly: e.httpOnly, expiresAt: e.expiresAt,
+      importedFrom: e.importedFrom, importedAt: now,
+    }]);
+  }
+  process.stdout.write(JSON.stringify({ imported: added, store: "encrypted at rest (AES-256-GCM)" }) + "\n");
+  new AuditLog().write({ event: "import", detail: `${added} cookies -> portable store` });
+  return 0;
+}
+
+function runKeepalive(args: CliArgs): number {
+  const file = join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "keepalive.json");
+  const op = positionalArg(1);
+  let config = loadConfig(file);
+  switch (op) {
+    case "add": {
+      if (args.url === "") throw new UsageError("keepalive add requires --url");
+      const name = args.jobName ?? new URL(args.url).hostname;
+      const job = {
+        name,
+        url: args.url, browser: args.browser,
+        intervalMinutes: args.intervalMinutes,
+        expectStatus: args.expectStatus ?? undefined,
+        indicators: args.indicators.length > 0 ? args.indicators : undefined,
+        notIndicators: args.notIndicators.length > 0 ? args.notIndicators : undefined,
+      };
+      config = addJob(loadConfig(file), { ...job, lastRunAt: null });
+      break;
+    }
+    case "remove":
+      if (args.jobName === null) throw new UsageError("keepalive remove requires --job <name>");
+      config = removeJob(config, args.jobName);
+      break;
+    case "list":
+      process.stdout.write(JSON.stringify(config.jobs, null, 2) + "\n");
+      return 0;
+    default:
+      throw new UsageError("keepalive add|remove|list");
+  }
+  saveConfig(config, file);
+  process.stdout.write(JSON.stringify(config.jobs, null, 2) + "\n");
+  return 0;
+}
+
+function runStatus(): number {
+  const pid = readPid();
+  process.stdout.write(JSON.stringify({
+    daemon: pid === null ? "not running" : { pid: pid.pid, port: pid.port, startedAt: pid.startedAt },
+    policy: localPolicy(),
+    policyFile: process.env.READ_COOKIES_POLICY_FILE ?? "~/.read-cookies/policy.json (defaults: allow-all)",
+    portableStoreEntries: loadStore().length,
+    keepaliveJobs: loadConfig().jobs.length,
+  }, null, 2) + "\n");
+  return 0;
+}
+
+function runStop(): number {
+  const pid = readPid();
+  if (pid === null) {
+    process.stdout.write("read-cookies daemon: not running\n");
+    return 0;
+  }
+  process.kill(pid.pid, "SIGTERM");
+  const { rmSync } = require("node:fs") as typeof import("node:fs");
+  process.stdout.write(`read-cookies daemon stopped (pid ${pid.pid})\n`);
+  try { rmSync(PID_FILE); } catch { /* already gone */ }
+  return 0;
+}
+
+function runInstallService(args: CliArgs): number {
+  const path = installService({ nodePath: process.execPath, skillDir: dirname(process.argv[1] ?? "."), port: args.servicePort });
+  process.stdout.write(`installed LaunchAgent: ${path}\nlaunchctl bootstrap done; daemon starts at login\n`);
+  return 0;
+}
+
+function runUninstallService(): number {
+  uninstallService();
+  process.stdout.write("LaunchAgent removed\n");
+  return 0;
+}
+
+function runMcp(): number {
+  const policy = loadPolicy(process.env.READ_COOKIES_POLICY_FILE);
+  startMcpServer({
+    policy,
+    audit: new AuditLog(),
+    gather: browserCookieGatherer,
+  });
+  return 0; // unreachable: startMcpServer exits the process itself
+}
+
 async function runServe(args: CliArgs): Promise<number> {
-  const server = await startServer({ port: args.port, tokenFile: args.tokenFile, rotateToken: args.rotateToken });
+  const existing = readPid();
+  if (existing !== null && !args.rotateToken) {
+    process.stdout.write(JSON.stringify({ status: "already-running", pid: existing.pid, port: existing.port }) + "\n");
+    return 0;
+  }
+  const audit = new AuditLog();
+  const server = await startServer({ port: args.port, tokenFile: args.tokenFile, rotateToken: args.rotateToken, policyFile: process.env.READ_COOKIES_POLICY_FILE, audit });
+  writePid(server.port);
+  const stopScheduler = startScheduler(join(dirname(PID_FILE), "keepalive.json"), {
+    onResult: (job, result) => {
+      audit.write({
+        event: "keepalive", host: job.url, detail: `job=${job.name} loggedIn=${String(result.loggedIn)} ${result.failed.join(",")}`.trim(),
+      });
+    },
+  });
   process.stdout.write(`read-cookies daemon listening on http://127.0.0.1:${server.port}\n`);
   process.stdout.write(`bearer token file: ${server.tokenFile}\n`);
+  process.stdout.write(`policy: ${policySummary(server.policy)}\n`);
   process.stdout.write(`API docs: docs/api.md — send Authorization: Bearer $(cat ${server.tokenFile})\n`);
   process.stdout.write("press Ctrl-C to stop\n");
   return await new Promise<number>((resolve) => {
     const shutdown = (): void => {
+      stopScheduler();
+      try { rmSyncSafe(PID_FILE); } catch { /* gone */ }
       void server.close().then(() => resolve(0));
     };
     process.once("SIGINT", shutdown);
     process.once("SIGTERM", shutdown);
   });
+}
+
+function policySummary(policy: ReturnType<typeof loadPolicy>): string {
+  const parts = [`default=${policy.default}`];
+  if (policy.deny.length > 0) parts.push(`deny=[${policy.deny.join(", ")}]`);
+  if (policy.allow.length > 0) parts.push(`allow=[${policy.allow.join(", ")}]`);
+  if (policy.tokens.length > 0) parts.push(`scopedTokens=${policy.tokens.length}`);
+  return parts.join(", ");
+}
+
+function rmSyncSafe(path: string): void {
+  const { rmSync } = require("node:fs") as typeof import("node:fs");
+  rmSync(path, { force: true });
 }
 
 async function main(): Promise<number> {
@@ -532,6 +1006,22 @@ async function main(): Promise<number> {
 
     if (args.command === "serve") {
       return await runServe(args);
+    }
+
+    if (args.command === "check") return await runCheck(args);
+    if (args.command === "status") return runStatus();
+    if (args.command === "stop") return runStop();
+    if (args.command === "policy") return runPolicy(args);
+    if (args.command === "audit") return runAudit(args);
+    if (args.command === "keys") return runKeys(args);
+    if (args.command === "export") return await runExport(args);
+    if (args.command === "import") return runImport(args);
+    if (args.command === "keepalive") return runKeepalive(args);
+    if (args.command === "install-service") return runInstallService(args);
+    if (args.command === "uninstall-service") return runUninstallService();
+    if (args.command === "mcp") {
+      runMcp();
+      return await new Promise<number>(() => { /* exits via stdin close */ });
     }
 
     const groups = await runCookies(args);

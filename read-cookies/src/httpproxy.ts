@@ -46,6 +46,20 @@ export interface ProxyRequestSpec {
   timeoutMs?: number;
   /** write the raw response body to this file instead of inlining it */
   saveTo?: string;
+  /** inject a credential from a non-cookie source as an authorization header */
+  auth?: {
+    source: "local-storage";
+    /** origin whose localStorage holds the credential, e.g. "https://example.com" */
+    origin: string;
+    /** localStorage key name */
+    key: string;
+    /** authorization scheme prefix, default "Bearer" */
+    scheme?: string;
+    /** browser whose local storage to read (default: all) */
+    browser?: string;
+  };
+  /** mask sensitive JSON values in the response body (key-name based) */
+  redactResponse?: boolean;
 }
 
 export interface CookieSourceMeta {
@@ -83,6 +97,9 @@ export interface GatheredCookies {
 
 export type CookieGatherer = (targetUrl: URL, spec: ProxyRequestSpec) => Promise<GatheredCookies>;
 
+/** Reads a non-cookie credential (e.g. a localStorage token) for auth injection. */
+export type CredentialInjector = (auth: NonNullable<ProxyRequestSpec["auth"]>, targetUrl: URL) => Promise<string | null>;
+
 const TEXTUAL_CONTENT = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|yaml|toml|csv|graphql))/i;
 const MAX_INLINE_BINARY = 1 << 20; // 1 MiB
 
@@ -104,6 +121,21 @@ export function cachedSecretGetter(): SecretGetter {
 }
 
 /**
+ * RFC 6265 section 5.1.4 path-match. A cookie set with path "/app" must not
+ * be sent to "/application" — only exact match, or prefix followed by "/" or
+ * the cookie path itself ending in "/".
+ */
+export function pathMatch(cookiePath: string, requestPath: string): boolean {
+  const cp = cookiePath || "/";
+  const rp = requestPath || "/";
+  if (cp === rp) return true;
+  if (rp.startsWith(cp)) {
+    return cp.endsWith("/") || rp[cp.length] === "/";
+  }
+  return false;
+}
+
+/**
  * RFC 6265 scope check. A leading dot marks a domain cookie (matches the
  * domain and its subdomains); a host-only cookie matches exactly. Secure
  * cookies never travel over plain http. Deliberately stricter than
@@ -111,6 +143,7 @@ export function cachedSecretGetter(): SecretGetter {
  */
 export function shouldInject(entry: CookieEntry, target: URL): boolean {
   if (entry.secure && target.protocol !== "https:") return false;
+  if (!pathMatch(entry.path || "/", target.pathname)) return false;
   const host = target.hostname.toLowerCase();
   if (entry.host.startsWith(".")) {
     const domain = entry.host.slice(1).toLowerCase();
@@ -251,7 +284,38 @@ export function methodForRedirect(status: number, method: string): { method: str
   return { method, keepBody: method !== "GET" && method !== "HEAD" };
 }
 
-export async function executeProxiedRequest(spec: ProxyRequestSpec, gather: CookieGatherer = browserCookieGatherer): Promise<ProxyResponse> {
+const SENSITIVE_KEY = /(pass(word)?|secret|token|authorization|api[-_]?key|session|jwt|credential|private[-_]?key)/i;
+const REDACTED = "[redacted]";
+
+/** Deep-mask values of sensitive-named keys inside a JSON document. */
+export function redactSensitiveValues(bodyText: string, contentType: string | null): string {
+  if (contentType !== null && !/json/i.test(contentType)) return bodyText;
+  try {
+    const parsed = JSON.parse(bodyText);
+    return JSON.stringify(redactDeep(parsed));
+  } catch {
+    return bodyText; // not valid JSON — leave untouched rather than corrupt data
+  }
+}
+
+function redactDeep(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(redactDeep);
+  if (node !== null && typeof node === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(node)) {
+      out[k] = SENSITIVE_KEY.test(k) && (typeof v === "string" || typeof v === "number") ? REDACTED : redactDeep(v);
+    }
+    return out;
+  }
+  return node;
+}
+
+export async function executeProxiedRequest(
+  spec: ProxyRequestSpec,
+  gather: CookieGatherer = browserCookieGatherer,
+  injectCredential: CredentialInjector | null = null,
+  options: { redactAll?: boolean } = {},
+): Promise<ProxyResponse> {
   const started = Date.now();
   const maxRedirects = spec.maxRedirects ?? 5;
   const timeoutMs = spec.timeoutMs ?? 30_000;
@@ -290,6 +354,12 @@ export async function executeProxiedRequest(spec: ProxyRequestSpec, gather: Cook
     if (header !== "") {
       hopHeaders.push(["cookie", header]);
     }
+    if (spec.auth && injectCredential !== null && !hopHeaders.some(([n]) => n.toLowerCase() === "authorization")) {
+      const value = await injectCredential(spec.auth, currentUrl);
+      if (value !== null && value !== "") {
+        hopHeaders.push(["authorization", `${spec.auth.scheme ?? "Bearer"} ${value}`]);
+      }
+    }
 
     const response = await fetch(currentUrl, {
       method: currentMethod,
@@ -327,6 +397,10 @@ export async function executeProxiedRequest(spec: ProxyRequestSpec, gather: Cook
       const textual = isTextual(contentType);
       const truncated = raw.length > MAX_INLINE_BINARY;
       const inline = truncated ? raw.subarray(0, MAX_INLINE_BINARY) : raw;
+      let bodyText = textual ? inline.toString("utf8") : null;
+      if (bodyText !== null && (spec.redactResponse === true || options.redactAll === true)) {
+        bodyText = redactSensitiveValues(bodyText, contentType);
+      }
       return {
         url: currentUrl.toString(),
         status: response.status,
@@ -334,7 +408,7 @@ export async function executeProxiedRequest(spec: ProxyRequestSpec, gather: Cook
         headers: record,
         setCookieCount,
         contentType,
-        body: textual ? inline.toString("utf8") : null,
+        body: bodyText,
         bodyBase64: !textual && raw.length <= MAX_INLINE_BINARY ? raw.toString("base64") : null,
         bytes: raw.length,
         cookiesInjected: sources,

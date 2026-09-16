@@ -4,7 +4,9 @@ import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { startServer, DEFAULT_TOKEN_FILE } from "../src/server.ts";
+import { AuditLog } from "../src/audit.ts";
 import type { CookieEntry } from "../src/types.ts";
 
 const TOKEN = "test-token-0123456789abcdef";
@@ -139,3 +141,85 @@ test("server: auth, cookie-scoped proxy and count endpoints", async () => {
 test("default token file path is stable", () => {
   assert.ok(DEFAULT_TOKEN_FILE.includes(".read-cookies"));
 });
+
+test("server: scoped tokens, domain policy, audit and check endpoint", async () => {
+  const upstream2 = createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ user: "octocat", fresh_token: "RESPONSE_SECRET" }));
+  });
+  await new Promise<void>((r) => upstream2.listen(0, "127.0.0.1", r));
+  const upPort = (upstream2.address() as { port: number }).port;
+
+  const dir = mkdtempSync(join(tmpdir(), "rc-policy-"));
+  const policyFile = join(dir, "policy.json");
+  // allow-loopback for upstream; scoped token for ci
+  const crypto = await import("node:crypto");
+  const scopedToken = "rct_" + crypto.randomBytes(18).toString("base64url");
+  writeFileSync(policyFile, JSON.stringify({
+    version: 1,
+    default: "allow",
+    deny: [],
+    allow: [],
+    tokens: [{ name: "ci", tokenHash: crypto.createHash("sha256").update(scopedToken).digest("hex"), domains: ["127.0.0.1"] }],
+  }));
+
+  const server = await startServer({
+    port: 0, token: TOKEN, policyFile, gather: fakeGatherer,
+    audit: new AuditLog({ file: join(dir, "audit.log") }),
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+  const post = (path: string, body: string, tok: string): Promise<{ status: number; body: string }> =>
+    fetch(base + path, { method: "POST", headers: { authorization: `Bearer ${tok}` }, body }).then(async (r) => ({ status: r.status, body: await r.text() }));
+
+  try {
+    // scoped token allowed on its domain; check endpoint returns tri-state + redacted body
+    const chk = await post("/v1/check", JSON.stringify({ url: `http://127.0.0.1:${upPort}/probe`, indicators: ["octocat"] }), scopedToken);
+    const chkBody = JSON.parse(chk.body) as { loggedIn: boolean | null; body?: string };
+    assert.equal(chk.status, 200);
+    assert.equal(chkBody.loggedIn, true);
+    assert.equal(chkBody.body, undefined, "check must not carry response bodies");
+    assert.ok(!chk.body.includes("RESPONSE_SECRET"), "no upstream body values leak through check");
+
+    // out-of-scope domain -> 403
+    const deny = await post("/v1/request", JSON.stringify({ url: "http://other.host.test/x" }), scopedToken);
+    assert.equal(deny.status, 403);
+    assert.ok(deny.body.includes("policy denied"));
+
+    // scoped count without domain -> 403
+    const noDom = await post("/v1/cookies/count", JSON.stringify({ browser: "chrome" }), scopedToken);
+    assert.equal(noDom.status, 403);
+
+    // unknown token -> 401
+    const unknown = await post("/v1/cookies/count", JSON.stringify({ browser: "chrome" }), "rct_unknown");
+    assert.equal(unknown.status, 401);
+
+    // policy default-deny: admin blocked on non-allowlisted host, allowed on allowlisted
+    const strictFile = join(dir, "strict.json");
+    writeFileSync(strictFile, JSON.stringify({ version: 1, default: "deny", deny: [], allow: ["127.0.0.1"], tokens: [] }));
+    const strict = await startServer({ port: 0, token: TOKEN, policyFile: strictFile, gather: fakeGatherer, disableAudit: true });
+    try {
+      const blocked = await strictFetch(strict.port, "http://blocked.test/x");
+      assert.equal(blocked, 403);
+      const allowed = await strictFetch(strict.port, `http://127.0.0.1:${upPort}/y`);
+      assert.equal(allowed, 200);
+    } finally {
+      await strict.close();
+    }
+  } finally {
+    upstream2.closeAllConnections();
+    upstream2.close();
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+async function strictFetch(port: number, url: string): Promise<number> {
+  const res = await fetch(`http://127.0.0.1:${port}/v1/request`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${TOKEN}` },
+    body: JSON.stringify({ url }),
+  });
+  await res.text();
+  return res.status;
+}

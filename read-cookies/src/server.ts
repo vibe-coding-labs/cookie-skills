@@ -1,16 +1,22 @@
 /**
  * Local HTTP daemon exposing the cookie-proxy to any language on this machine.
  *
+ * Security model:
  * - Binds 127.0.0.1 only; never a public interface.
- * - Bearer-token auth: a random token is generated on first start and kept at
- *   ~/.read-cookies/token (mode 0600). Clients send `Authorization: Bearer ...`.
- * - No endpoint ever returns cookie names or values — only counts and responses
- *   proxied with cookies injected server-side.
+ * - Bearer-token auth with two tiers: the admin token (full access) and
+ *   named scoped tokens (policy.json) restricted to their domain patterns.
+ * - Domain policy is enforced on every credential-touching endpoint;
+ *   denials are audited as well as approvals.
+ * - Every operation is written to the audit log: token fingerprint, host,
+ *   path (query stripped), cookie counts. Cookie values never appear.
+ * - No endpoint ever returns cookie names or values.
  *
  * Endpoints:
  *   GET  /health            → {"ok":true,...} (no auth; readiness probe)
  *   POST /v1/request        → body: ProxyRequestSpec JSON; returns ProxyResponse
  *   POST /v1/cookies/count  → body: {"browser?","domain?"}; returns counts only
+ *   POST /v1/check          → body: {url, expectStatus?, indicators?, ...};
+ *                             returns tri-state session health (no values)
  */
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -22,24 +28,44 @@ import { findBrowser, BROWSERS } from "./browsers.ts";
 import { countChromiumCookiesMatching } from "./chromium.ts";
 import { extractFirefoxCookies } from "./firefox.ts";
 import { extractSafariCookies } from "./safari.ts";
+import { loadPolicy, evaluate, tokenFingerprint, hashToken, type Policy } from "./policy.ts";
+import { AuditLog, auditRequest } from "./audit.ts";
+import { evaluateCheck, type CheckRules, type CheckResult } from "./sessioncheck.ts";
 
 export const DEFAULT_PORT = 7666;
-export const DEFAULT_TOKEN_FILE = join(homedir(), ".read-cookies", "token");
+export const DEFAULT_TOKEN_FILE = join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "token");
 const MAX_BODY_BYTES = 10 << 20;
 
 export interface ServerOptions {
   port?: number;
   host?: string;
   tokenFile?: string;
-  /** regenerate the auth token even if one exists */
+  /** regenerate the auth token on start */
   rotateToken?: boolean;
   /** supply the bearer token directly (tests); skips the token file */
   token?: string;
+  /** policy source; a missing file means "allow everything" (opt-in hardening) */
+  policyFile?: string;
+  /** audit sink; a default JSONL log under READ_COOKIES_HOME */
+  audit?: AuditLog;
+  /** disable audit writing (tests) */
+  disableAudit?: boolean;
+  /** force response-body redaction for every proxied request */
+  redactAllResponses?: boolean;
   /** injectable cookie source for tests */
   gather?: CookieGatherer;
 }
 
-export function loadOrCreateToken(tokenFile: string, rotate = false): string {
+export interface RunningServer {
+  port: number;
+  tokenFile: string;
+  token: string;
+  policy: Policy;
+  audit: AuditLog;
+  close: () => Promise<void>;
+}
+
+function loadOrCreateToken(tokenFile: string, rotate = false): string {
   if (!rotate && existsSync(tokenFile)) {
     const existing = readFileSync(tokenFile, "utf8").trim();
     if (existing.length >= 16) return existing;
@@ -51,19 +77,15 @@ export function loadOrCreateToken(tokenFile: string, rotate = false): string {
   return token;
 }
 
-function tokenAuthorized(req: IncomingMessage, token: string): boolean {
-  const header = req.headers.authorization ?? "";
-  const match = /^Bearer\s+(.+)$/i.exec(header);
-  if (match === null) return false;
-  const given = Buffer.from(match[1] ?? "", "utf8");
-  const expected = Buffer.from(token, "utf8");
-  return given.length === expected.length && timingSafeEqual(given, expected);
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const ab = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  const body = JSON.stringify(payload, null, 2);
   res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
-  res.end(body);
+  res.end(JSON.stringify(payload, null, 2));
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -84,9 +106,9 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-async function countCookies(browserKey: string | undefined, domain: string | undefined): Promise<{ total: number; browsers: { browser: string; count: number }[]; errors: string[] }> {
-  const options = { domains: domain !== undefined ? [domain] : [], names: [], profiles: [], includeExpired: false, limit: 0, redact: false };
-  const keys = browserKey !== undefined && browserKey !== "all" ? [browserKey] : BROWSERS.map((b) => b.key);
+export async function countCookies(browser: string | undefined, domain: string | undefined, ctx: { audit: AuditLog; tokenFp: string; tokenName: string | null }): Promise<{ total: number; browsers: { browser: string; count: number }[]; errors: string[] }> {
+  const opts = { domains: domain !== undefined ? [domain] : [], names: [], profiles: [], includeExpired: false, limit: 0, redact: false };
+  const keys = browser !== undefined && browser !== "all" ? [browser] : BROWSERS.map((b) => b.key);
   const perBrowser: { browser: string; count: number }[] = [];
   const errors: string[] = [];
   let total = 0;
@@ -94,29 +116,27 @@ async function countCookies(browserKey: string | undefined, domain: string | und
     const b = findBrowser(key);
     if (b === undefined) continue;
     if (b.kind === "chromium") {
-      const { count, errors: errs } = await countChromiumCookiesMatching(b, options);
+      const { count, errors: errs } = await countChromiumCookiesMatching(b, opts);
       errors.push(...errs.map((e) => `${b.key}: ${e}`));
       perBrowser.push({ browser: key, count });
       total += count;
     } else if (b.kind === "firefox") {
-      const { cookies, errors: errs } = extractFirefoxCookies(b, options);
+      const { cookies, errors: errs } = extractFirefoxCookies(b, opts);
       errors.push(...errs.map((e) => `${b.key}: ${e}`));
       perBrowser.push({ browser: key, count: cookies.length });
       total += cookies.length;
     } else {
-      const { cookies, errors: errs } = extractSafariCookies(b, options);
+      const { cookies, errors: errs } = extractSafariCookies(b, opts);
       errors.push(...errs.map((e) => `${b.key}: ${e}`));
       perBrowser.push({ browser: key, count: cookies.length });
       total += cookies.length;
     }
   }
+  ctx.audit.write({
+    event: "count", tokenFp: ctx.tokenFp, tokenName: ctx.tokenName,
+    host: domain, cookieCount: total,
+  });
   return { total, browsers: perBrowser, errors };
-}
-
-export interface RunningServer {
-  port: number;
-  tokenFile: string;
-  close: () => Promise<void>;
 }
 
 export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
@@ -125,12 +145,20 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   const tokenFile = options.tokenFile ?? DEFAULT_TOKEN_FILE;
   const token = options.token ?? loadOrCreateToken(tokenFile, options.rotateToken ?? false);
   const gather = options.gather ?? browserCookieGatherer;
+  const policy = loadPolicy(options.policyFile);
+  const audit = options.audit ?? new AuditLog({ enabled: !options.disableAudit });
 
   const httpServer = createHttpServer((req, res) => {
     void handle(req, res).catch((err) => {
       sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
     });
   });
+
+  function authorize(hostname: string, reqToken: string): { ok: boolean; reason: string; name: string | null; fp: string } {
+    const isAdmin = reqToken !== "" && timingSafeEqualStr(reqToken, token);
+    const verdict = evaluate(policy, reqToken, isAdmin, hostname);
+    return { ok: verdict.verdict === "allow", reason: verdict.reason, name: verdict.tokenName, fp: tokenFingerprint(reqToken) };
+  }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const started = Date.now();
@@ -143,7 +171,15 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         finish(200);
         return;
       }
-      if (!tokenAuthorized(req, token)) {
+
+      const authMatch = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "");
+      const reqToken = authMatch?.[1] ?? "";
+      const isAdmin = reqToken !== "" && timingSafeEqualStr(reqToken, token);
+      const tokenFp = reqToken === "" ? "" : tokenFingerprint(reqToken);
+      // Known credentials: admin token or a scoped token registered in policy.json.
+      const knownToken = isAdmin || policy.tokens.some((t) => t.tokenHash === hashToken(reqToken));
+
+      if (reqToken === "" || (!isAdmin && !knownToken)) {
         res.setHeader("www-authenticate", "Bearer");
         sendJson(res, 401, { error: "missing or invalid bearer token (see the token file printed at startup)" });
         finish(401);
@@ -165,8 +201,28 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
           finish(400);
           return;
         }
+        let hostname = "";
         try {
-          const result = await executeProxiedRequest(spec, gather);
+          hostname = new URL(spec.url).hostname;
+        } catch {
+          sendJson(res, 400, { error: `invalid url: ${spec.url}` });
+          finish(400);
+          return;
+        }
+        const verdict = authorize(hostname, reqToken);
+        if (!verdict.ok) {
+          audit.write({ event: "policy_deny", tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET", detail: verdict.reason });
+          sendJson(res, 403, { error: `policy denied: ${verdict.reason}` });
+          finish(403);
+          return;
+        }
+        try {
+          const result = await executeProxiedRequest(spec, gather, null, { redactAll: options.redactAllResponses === true });
+          auditRequest(audit, {
+            tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET",
+            status: result.status, cookieCount: result.cookiesInjected.reduce((n, s) => n + s.count, 0),
+            setCookieCount: result.setCookieCount, elapsedMs: result.elapsedMs,
+          });
           sendJson(res, 200, result);
           finish(200);
         } catch (err) {
@@ -188,7 +244,80 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
             return;
           }
         }
-        const result = await countCookies(parsed.browser, parsed.domain);
+        // Scoped tokens must name a domain so their scope can be enforced.
+        if (!isAdmin && parsed.domain === undefined) {
+          audit.write({ event: "policy_deny", tokenFp, detail: "scoped token used count without a domain" });
+          sendJson(res, 403, { error: "scoped tokens must provide a domain filter on /v1/cookies/count" });
+          finish(403);
+          return;
+        }
+        let verdictName: string | null = null;
+        if (parsed.domain !== undefined) {
+          const verdict = authorize(parsed.domain, reqToken);
+          verdictName = verdict.name;
+          if (!verdict.ok) {
+            audit.write({ event: "policy_deny", tokenFp, host: parsed.domain, detail: verdict.reason });
+            sendJson(res, 403, { error: `policy denied: ${verdict.reason}` });
+            finish(403);
+            return;
+          }
+        }
+        const result = await countCookies(parsed.browser, parsed.domain, { audit, tokenFp, tokenName: verdictName });
+        sendJson(res, 200, result);
+        finish(200);
+        return;
+      }
+
+      if (req.method === "POST" && (req.url === "/v1/check" || req.url === "/v1/check/")) {
+        const raw = await readBody(req);
+        let body: { url?: string; browser?: string; profiles?: string[]; expectStatus?: number; indicators?: string[]; notIndicators?: string[]; followRedirects?: boolean };
+        try {
+          body = JSON.parse(raw) as typeof body;
+        } catch {
+          sendJson(res, 400, { error: "body is not valid JSON" });
+          finish(400);
+          return;
+        }
+        if (typeof body.url !== "string" || body.url === "") {
+          sendJson(res, 400, { error: "missing required field: url" });
+          finish(400);
+          return;
+        }
+        let hostname = "";
+        try {
+          hostname = new URL(body.url).hostname;
+        } catch {
+          sendJson(res, 400, { error: `invalid url: ${body.url}` });
+          finish(400);
+          return;
+        }
+        const verdict = authorize(hostname, reqToken);
+        if (!verdict.ok) {
+          audit.write({ event: "policy_deny", tokenFp, tokenName: verdict.name, url: body.url, detail: verdict.reason });
+          sendJson(res, 403, { error: `policy denied: ${verdict.reason}` });
+          finish(403);
+          return;
+        }
+        const rules: CheckRules = {
+          expectStatus: body.expectStatus,
+          indicators: body.indicators,
+          notIndicators: body.notIndicators,
+        };
+        // Check results are facts for the caller; response bodies are redacted
+        // because a login endpoint's body may itself contain fresh tokens.
+        const response = await executeProxiedRequest({
+          url: body.url,
+          browser: body.browser ?? "all",
+          profiles: body.profiles,
+          followRedirects: body.followRedirects ?? true,
+          redactResponse: true,
+        }, gather, null, { redactAll: true });
+        const result = evaluateCheck(response, rules);
+        auditRequest(audit, {
+          tokenFp, tokenName: verdict.name, url: body.url, method: "CHECK",
+          status: response.status, cookieCount: response.cookiesInjected.reduce((n, s) => n + s.count, 0),
+          setCookieCount: response.setCookieCount, elapsedMs: response.elapsedMs, event: "check",
+        });
         sendJson(res, 200, result);
         finish(200);
         return;
@@ -215,6 +344,9 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   return {
     port,
     tokenFile,
+    token,
+    policy,
+    audit,
     close: () =>
       new Promise<void>((resolve, reject) => {
         httpServer.closeAllConnections();
