@@ -16,6 +16,7 @@ import { BROWSERS, findBrowser, chromiumCookieDbPaths } from "./browsers.ts";
 import { countChromiumCookies, extractChromiumCookies, countChromiumCookiesMatching } from "./chromium.ts";
 import { firefoxProfileDbPaths, countFirefoxCookies, extractFirefoxCookies } from "./firefox.ts";
 import { safariCookiePath, countSafariCookies, extractSafariCookies } from "./safari.ts";
+import { readFileSync } from "node:fs";
 import { executeProxiedRequest, type ProxyRequestSpec, type ProxyResponse } from "./httpproxy.ts";
 import { startServer, DEFAULT_PORT, DEFAULT_TOKEN_FILE } from "./server.ts";
 
@@ -34,6 +35,9 @@ interface CliArgs {
   url: string;
   method: string;
   data: string | null;
+  dataBinary: string | null;
+  jsonFlag: boolean;
+  params: [string, string][];
   headers: string[];
   follow: boolean;
   maxRedirects: number;
@@ -75,7 +79,10 @@ Options (cookies/list):
 Options (send):
   --url <url>            target URL (required)
   --method <verb>        GET (default) | POST | PUT | PATCH | DELETE | HEAD
-  --data <body>          request body (text)
+  --data <body|@file>    request body as text (@file reads a UTF-8 file)
+  --data-binary <@file>  request body from file, sent byte-for-byte (binary safe)
+  --json <text>          request body with content-type: application/json
+  --param <"k=v">        query parameter, URL-encoded (repeatable)
   --header <"K: V">      extra request header (repeatable)
   --follow               follow redirects, re-injecting cookies per hop
   --max-redirects <n>    default 5
@@ -118,6 +125,9 @@ function parseArgs(argv: string[]): CliArgs {
     url: "",
     method: "GET",
     data: null,
+    dataBinary: null,
+    jsonFlag: false,
+    params: [],
     headers: [],
     follow: false,
     maxRedirects: 5,
@@ -186,6 +196,23 @@ function parseArgs(argv: string[]): CliArgs {
       case "--data":
       case "-d":
         args.data = next();
+        break;
+      case "--data-binary":
+        args.dataBinary = next();
+        break;
+      case "--json":
+        args.jsonFlag = true;
+        args.data = next();
+        break;
+      case "--param":
+        {
+          const raw = next();
+          const eq = raw.indexOf("=");
+          if (eq <= 0) {
+            throw new UsageError(`--param expects "name=value", got "${raw}"`);
+          }
+          args.params.push([raw.slice(0, eq).trim(), raw.slice(eq + 1)]);
+        }
         break;
       case "--header":
       case "-H":
@@ -402,14 +429,30 @@ function specFor(args: CliArgs): ProxyRequestSpec {
     const [name, value] = parseHeaderFlag(raw);
     headers[name] = value;
   }
+  if (args.jsonFlag && !Object.keys(headers).some((h) => h.toLowerCase() === "content-type")) {
+    headers["content-type"] = "application/json";
+  }
+  // Binary body: --data-binary @file reads byte-for-byte and ships as base64.
+  let bodyBase64: string | undefined;
+  if (args.dataBinary !== null) {
+    if (args.dataBinary.startsWith("@")) {
+      bodyBase64 = readFileSync(args.dataBinary.slice(1)).toString("base64");
+    } else {
+      bodyBase64 = Buffer.from(args.dataBinary, "utf8").toString("base64");
+    }
+  } else if (args.data !== null && args.data.startsWith("@")) {
+    args.data = readFileSync(args.data.slice(1), "utf8");
+  }
   return {
     url: args.url,
     method: args.method,
     headers,
-    body: args.data,
+    params: args.params.length > 0 ? args.params : undefined,
+    bodyBase64,
     browser: args.browser,
     profiles: args.profiles,
     includeExpired: args.includeExpired,
+    body: bodyBase64 === undefined ? args.data : null,
     followRedirects: args.follow,
     maxRedirects: args.maxRedirects,
     timeoutMs: args.timeoutSec * 1000,

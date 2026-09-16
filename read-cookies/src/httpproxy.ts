@@ -23,9 +23,18 @@ import type { SecretGetter } from "./chromium.ts";
 
 export interface ProxyRequestSpec {
   url: string;
+  /** any HTTP verb, including WebDAV (PROPFIND/MKCOL/...); case-insensitive */
   method?: string;
+  /** extra request headers as a plain object (see headersList for multi-value) */
   headers?: Record<string, string>;
+  /** extra request headers as ordered [name, value] pairs — the faithful representation; duplicates preserved */
+  headersList?: [string, string][];
+  /** query parameters appended to the URL (URL-encoded; merged after any query already in `url`) */
+  params?: Record<string, string | number | boolean> | [string, string][];
+  /** text request body (JSON string, form payload, XML, GraphQL, ...) */
   body?: string | null;
+  /** binary request body (file uploads, protobuf, gzip pre-encoded, ...) as base64; wins over `body` when both set */
+  bodyBase64?: string | null;
   /** browser key or "all" (default: all) */
   browser?: string;
   /** profiles filter */
@@ -163,27 +172,74 @@ function isTextual(contentType: string | null): boolean {
   return TEXTUAL_CONTENT.test(contentType);
 }
 
-/** Drop Set-Cookie from a Headers bag (values must not reach the agent). */
+/**
+ * Response headers must describe the DECODED body we hand to the caller:
+ * undici's fetch transparently decompresses gzip/br/deflate but keeps the
+ * upstream `content-encoding` header, and its `content-length` refers to the
+ * compressed size — both would mislead, so they are dropped (`bytes` is
+ * authoritative). Set-Cookie is dropped entirely and counted.
+ */
 export function scrubResponseHeaders(headers: Headers): { record: Record<string, string>; setCookieCount: number } {
   const record: Record<string, string> = {};
   headers.forEach((value, name) => {
-    if (name.toLowerCase() === "set-cookie") return;
+    const lower = name.toLowerCase();
+    if (lower === "set-cookie" || lower === "content-encoding" || lower === "content-length") return;
     record[name] = value;
   });
   return { record, setCookieCount: headers.getSetCookie().length };
 }
 
-/** Strip Set-Cookie-style credentials the agent supplied; drop authorization on cross-origin hops. */
-export function headersForHop(spec: ProxyRequestSpec, hopUrl: URL, prevUrl: URL | null): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [name, value] of Object.entries(spec.headers ?? {})) {
-    if (name.toLowerCase() === "cookie" || name.toLowerCase() === "cookie2") continue; // cookies are ours
-    out[name] = value;
-  }
-  if (prevUrl !== null && hopUrl.origin !== prevUrl.origin) {
-    delete out["authorization"]; // browser semantics: credentials stop at trust boundary
+/**
+ * Strip Set-Cookie-style credentials and connection-level headers the agent
+ * supplied; drop authorization on cross-origin hops. Returns ordered pairs so
+ * duplicate headers survive. `host` and `content-length` are always removed —
+ * fetch derives both from the URL and body; a stale agent value would corrupt
+ * the request framing.
+ */
+export function headersForHop(spec: ProxyRequestSpec, hopUrl: URL, prevUrl: URL | null): [string, string][] {
+  const out: [string, string][] = [];
+  const push = (name: string, value: string): void => {
+    const lower = name.toLowerCase();
+    if (lower === "cookie" || lower === "cookie2") return; // cookies are ours
+    if (lower === "host" || lower === "content-length") return; // derived by fetch
+    if (lower === "authorization" && prevUrl !== null && hopUrl.origin !== prevUrl.origin) return; // browser semantics: credentials stop at trust boundary
+    out.push([name, value]);
+  };
+  for (const [name, value] of Object.entries(spec.headers ?? {})) push(name, value);
+  for (const pair of spec.headersList ?? []) {
+    if (!Array.isArray(pair) || pair.length !== 2) {
+      throw new Error("headersList entries must be [name, value] pairs");
+    }
+    push(String(pair[0]), String(pair[1]));
   }
   return out;
+}
+
+/** Normalize `params` to ordered pairs and append to the URL's query string. */
+export function applyParams(url: URL, params: ProxyRequestSpec["params"]): void {
+  if (params === undefined) return;
+  const pairs: [string, string][] = Array.isArray(params)
+    ? params.map(([k, v]) => [String(k), String(v)])
+    : Object.entries(params).map(([k, v]) => [k, String(v)]);
+  for (const [name, value] of pairs) {
+    url.searchParams.append(name, value);
+  }
+}
+
+/** Resolve the request body: binary (base64) wins over text; GET/HEAD never carry one. */
+export function resolveRequestBody(method: string, spec: ProxyRequestSpec): Uint8Array | string | undefined {
+  if (method === "GET" || method === "HEAD") return undefined;
+  if (spec.bodyBase64 !== undefined && spec.bodyBase64 !== null) {
+    const normalized = spec.bodyBase64.replace(/\s+/g, "");
+    // Standard and base64url alphabets; Node's decoder is lenient and would
+    // silently skip garbage, so validate the shape first.
+    if (!/^[A-Za-z0-9+/\-_]*={0,2}$/.test(normalized)) {
+      throw new Error("bodyBase64 is not valid base64");
+    }
+    return Buffer.from(normalized, "base64");
+  }
+  if (spec.body !== undefined && spec.body !== null) return spec.body;
+  return undefined;
 }
 
 /** 301/302/303 switch POST/PUT/DELETE to GET and drop the body (browser behavior). */
@@ -210,12 +266,14 @@ export async function executeProxiedRequest(spec: ProxyRequestSpec, gather: Cook
   if (currentUrl.protocol !== "http:" && currentUrl.protocol !== "https:") {
     throw new Error(`unsupported protocol: ${currentUrl.protocol} (http/https only)`);
   }
+  // Query params belong to the caller's URL only — redirect targets are used verbatim.
+  applyParams(currentUrl, spec.params);
 
   const redirectChain: ProxyResponse["redirectChain"] = [];
   let sources: CookieSourceMeta[] = [];
   let prevUrl: URL | null = null;
   let currentMethod = method;
-  let currentBody = spec.body ?? null;
+  let currentBody: Uint8Array | string | undefined = resolveRequestBody(method, spec);
 
   for (let hop = 0; ; hop++) {
     if (hop > maxRedirects) {
@@ -230,13 +288,13 @@ export async function executeProxiedRequest(spec: ProxyRequestSpec, gather: Cook
     sources = summarizeSources(scoped);
     const hopHeaders = headersForHop(spec, currentUrl, prevUrl);
     if (header !== "") {
-      hopHeaders["cookie"] = header;
+      hopHeaders.push(["cookie", header]);
     }
 
     const response = await fetch(currentUrl, {
       method: currentMethod,
       headers: hopHeaders,
-      body: currentMethod === "GET" || currentMethod === "HEAD" || !currentBody ? undefined : currentBody,
+      body: currentMethod === "GET" || currentMethod === "HEAD" || currentBody === undefined ? undefined : currentBody,
       redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -294,6 +352,6 @@ export async function executeProxiedRequest(spec: ProxyRequestSpec, gather: Cook
     prevUrl = currentUrl;
     currentUrl = next;
     currentMethod = nextMethod;
-    currentBody = keepBody ? currentBody : null;
+    currentBody = keepBody ? currentBody : undefined;
   }
 }

@@ -23,7 +23,9 @@ Agent 传 URL/方法/请求体，工具自己取 Cookie、注入、发请求，*
 
 ```bash
 node src/cli.ts send --url https://api.github.com/user
-node src/cli.ts send --url https://example.com/api -X POST --data '{"a":1}' --header "Accept: application/json" --follow
+node src/cli.ts send --url https://example.com/api -X POST --json '{"a":1}' --follow
+node src/cli.ts send --url https://httpbin.org/get --param page=2 --param "q=web dev"
+node src/cli.ts send --url https://api.example.com/upload -X PUT --data-binary @./photo.jpg --header "content-type: image/jpeg"
 ```
 
 ### 2. `serve` + 多语言 SDK — 常驻本地 HTTP API
@@ -62,7 +64,7 @@ node src/cli.ts cookies --browser chrome --domain github.com --count # 匹配条
 | `--profile <name>` | 只读指定 profile 目录（如 `Default`） |
 | `--format <type>` | cookies: `json`/`header`/`netscape`；send: `json`/`text` |
 | `--expired` / `--redact` / `--limit <n>` / `--count` | 含过期 / 脱敏 / 限量（默认 1000，按创建时间倒序）/ 只计数 |
-| send 专用 | `--method` `--data` `--header "K: V"` `--follow` `--max-redirects` `--timeout <秒>` `--output <文件>` |
+| send 专用 | `--method`（任意动词含 WebDAV）`--data <体\|@文件>` `--data-binary @文件`（二进制）`--json <体>` `--param "k=v"` `--header "K: V"` `--follow` `--max-redirects` `--timeout <秒>` `--output <文件>` |
 | serve 专用 | `--port <n>`（默认 7666）`--token-file <路径>` `--rotate-token` |
 
 ## 推荐工作流
