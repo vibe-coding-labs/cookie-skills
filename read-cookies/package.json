@@ -1,0 +1,18 @@
+{
+  "name": "@vibe-coding-labs/read-cookies",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AI-agent skill: read cookies stored by local browsers (Chromium/Firefox/Safari) on macOS.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.6.0"
+  }
+}
