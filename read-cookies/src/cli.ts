@@ -87,6 +87,8 @@ interface CliArgs {
   jobBrowser: string;
   expiresIn: string | null;
   maxRequests: number | null;
+  maxCookies: number | null;
+  cookieNames: string[];
   rateLimitPerMin: number | null;
   auditEvent: string | null;
   auditHost: string | null;
@@ -205,8 +207,18 @@ Options (policy):
   policy route add <pattern> <allow|deny> --paths "/api/*,/"
   policy route list | policy route remove <pattern>
   policy token add <name> --domains a.com,b.com [--paths "/api/*"] [--expires-in 30d]
-        [--max-requests 1000] [--rate-limit 30]   (prints the token once)
+        [--max-requests 1000] [--rate-limit 30] [--max-cookies 5] [--cookie-names a,b]
+        (prints the token once; --max-cookies caps cookies injected per request,
+         --cookie-names restricts WHICH cookie names may be injected at all)
   policy token list | policy token rotate <name> | policy token remove <name>
+  policy defaults set --max-cookies <n> [--cookie-names a,b] | show | clear
+        policy-wide fallbacks inherited by tokens without explicit values
+  policy admin-proxy on|off
+        when off, the admin token cannot drive /v1/request|/v1/check — it is
+        management-only; agents must hold an explicitly minted scoped token
+  policy lockdown
+        default=deny + admin-proxy off in one step (the "agents only get
+        explicit scoped tokens" posture); revert: set-default allow + admin-proxy on
 
 Options (audit / keepalive / services):
   audit show [--limit <n>] [--event <name>] [--audit-host <host>]
@@ -285,6 +297,8 @@ function parseArgs(argv: string[]): CliArgs {
     jobBrowser: "all",
     expiresIn: null,
     maxRequests: null,
+    maxCookies: null,
+    cookieNames: [],
     rateLimitPerMin: null,
     auditEvent: null,
     auditHost: null,
@@ -376,6 +390,18 @@ function parseArgs(argv: string[]): CliArgs {
         args.rateLimitPerMin = n;
         break;
       }
+      case "--max-cookies": {
+        const n = Number(next());
+        if (!Number.isInteger(n) || n <= 0) throw new UsageError("--max-cookies expects a positive integer (cookies injected per request)");
+        args.maxCookies = n;
+        break;
+      }
+      case "--cookie-names":
+        for (const cn of next().split(",")) {
+          const trimmed = cn.trim();
+          if (trimmed !== "") args.cookieNames.push(trimmed);
+        }
+        break;
       case "--event":
         args.auditEvent = next();
         break;
@@ -987,6 +1013,42 @@ function runPolicy(args: CliArgs): number {
       out({ valid: errors.length === 0, errors });
       return errors.length === 0 ? 0 : 1;
     }
+    case "admin-proxy": {
+      const mode = positionalArg(2);
+      if (mode !== "on" && mode !== "off") throw new UsageError('policy admin-proxy expects "on" or "off"');
+      return mutate((p2) => ({ ...p2, adminCanProxy: mode === "on" }));
+    }
+    case "lockdown": {
+      // One command for the "agents only get explicit scoped tokens" posture:
+      // default deny + admin token confined to the management surface.
+      // Revert with `policy set-default allow` + `policy admin-proxy on`.
+      const next = loadPolicy(process.env.READ_COOKIES_POLICY_FILE);
+      const locked = { ...next, default: "deny" as const, adminCanProxy: false };
+      savePolicy(locked, process.env.READ_COOKIES_POLICY_FILE);
+      new AuditLog().write({ event: "policy_change", detail: "lockdown: default=deny adminCanProxy=false" });
+      out({ lockdown: true, default: "deny", adminCanProxy: false, note: "agents must hold an explicitly minted scoped token; admin token is management-only now" });
+      return 0;
+    }
+    case "defaults": {
+      const op2 = positionalArg(2);
+      if (op2 === "show" || op2 === undefined) { out(policy.defaults ?? {}); return 0; }
+      if (op2 === "clear") {
+        return mutate((p2) => ({ ...p2, defaults: undefined }));
+      }
+      if (op2 === "set") {
+        if (args.maxCookies === null && args.cookieNames.length === 0) {
+          throw new UsageError("policy defaults set requires --max-cookies <n> and/or --cookie-names a,b");
+        }
+        return mutate((p2) => ({
+          ...p2,
+          defaults: {
+            maxCookies: args.maxCookies ?? p2.defaults?.maxCookies ?? null,
+            cookieNames: args.cookieNames.length > 0 ? args.cookieNames : p2.defaults?.cookieNames ?? null,
+          },
+        }));
+      }
+      throw new UsageError("policy defaults set --max-cookies <n> [--cookie-names a,b] | show | clear");
+    }
     case "explain": {
       const host = positionalArg(2);
       let path = "/";
@@ -1016,6 +1078,8 @@ function runPolicy(args: CliArgs): number {
           maxRequests: args.maxRequests,
           rateLimitPerMin: args.rateLimitPerMin,
           paths: args.paths.length > 0 ? args.paths : null,
+          maxCookies: args.maxCookies,
+          cookieNames: args.cookieNames.length > 0 ? args.cookieNames : null,
         });
         savePolicy(next, process.env.READ_COOKIES_POLICY_FILE);
         out({ name, domains: args.domainsScope, token, entry, note: "token shown once; stored only as sha256" });
@@ -1036,7 +1100,7 @@ function runPolicy(args: CliArgs): number {
       throw new UsageError("policy token add|list|rotate|remove");
     }
     default:
-      throw new UsageError("policy show|set-default|allow|deny|remove|route|validate|token");
+      throw new UsageError("policy show|set-default|allow|deny|remove|route|validate|token|admin-proxy|lockdown|defaults");
   }
 }
 

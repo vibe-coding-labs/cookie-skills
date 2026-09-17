@@ -48,8 +48,18 @@ export interface TokenEntry {
   maxRequests?: number | null;
   /** sliding-window rate limit, authorized requests per minute (optional, enforced in-process) */
   rateLimitPerMin?: number | null;
+  /** hard cap on cookies injected into ONE proxied request (optional; exceeding = 403, never a silent truncate) */
+  maxCookies?: number | null;
+  /** exact-name allowlist: only these cookie names may be injected for this token (optional) */
+  cookieNames?: string[] | null;
   /** ISO timestamp of the last rotation (informational) */
   rotatedAt?: string | null;
+}
+
+/** Policy-wide defaults applied to any scoped token that does not set its own value. */
+export interface TokenDefaults {
+  maxCookies?: number | null;
+  cookieNames?: string[] | null;
 }
 
 export interface Policy {
@@ -60,6 +70,11 @@ export interface Policy {
   /** host+path routing rules, evaluated after host-level deny, before token scope */
   routes?: PathRule[];
   tokens: TokenEntry[];
+  /** when false, the admin token cannot drive /v1/request|check — management surface only.
+   * Agents then MUST hold an explicitly minted scoped token. Default true (backward compat). */
+  adminCanProxy?: boolean;
+  /** cookie quantity controls inherited by scoped tokens without explicit values */
+  defaults?: TokenDefaults;
 }
 
 export const EMPTY_POLICY: Policy = { version: 1, default: "allow", deny: [], allow: [], tokens: [] };
@@ -100,6 +115,11 @@ export function normalizePolicy(raw: unknown): Policy {
       paths: (rt.paths ?? []).map(String),
       verdict: rt.verdict === "allow" ? "allow" : "deny",
     })),
+    adminCanProxy: r.adminCanProxy !== false,
+    defaults: r.defaults === undefined ? undefined : {
+      maxCookies: r.defaults.maxCookies ?? null,
+      cookieNames: r.defaults.cookieNames === undefined || r.defaults.cookieNames === null ? null : r.defaults.cookieNames.map(String),
+    },
     tokens: (r.tokens ?? []).map((t) => ({
       name: String(t.name),
       tokenHash: String(t.tokenHash),
@@ -108,9 +128,36 @@ export function normalizePolicy(raw: unknown): Policy {
       expiresAt: t.expiresAt ?? null,
       maxRequests: t.maxRequests ?? null,
       rateLimitPerMin: t.rateLimitPerMin ?? null,
+      maxCookies: t.maxCookies ?? null,
+      cookieNames: t.cookieNames ?? null,
       rotatedAt: t.rotatedAt ?? null,
     })),
   };
+}
+
+/**
+ * Merge a token's cookie controls with the policy defaults: the token's own
+ * value wins; the policy default fills the gap; admin is exempt by design
+ * (callers gate admin separately via adminCanProxy).
+ */
+export function effectiveCookieControls(policy: Policy, entry: TokenEntry | null): { maxCookies: number | null; cookieNames: string[] | null } {
+  if (entry === null) return { maxCookies: null, cookieNames: null };
+  return {
+    maxCookies: entry.maxCookies ?? policy.defaults?.maxCookies ?? null,
+    cookieNames: entry.cookieNames ?? policy.defaults?.cookieNames ?? null,
+  };
+}
+
+/** Thrown by a gather wrapper when a token's maxCookies cap is exceeded. */
+export class CookieCapError extends Error {
+  readonly allowed: number;
+  readonly candidates: number;
+  constructor(allowed: number, candidates: number) {
+    super(`cookie cap exceeded: ${candidates} cookies matched but the token allows ${allowed} per request`);
+    this.name = "CookieCapError";
+    this.allowed = allowed;
+    this.candidates = candidates;
+  }
 }
 
 /**
@@ -164,10 +211,31 @@ export function validatePolicy(raw: unknown): string[] {
     for (const e of (t.expiresAt !== undefined && t.expiresAt !== null ? [t.expiresAt] : [])) {
       if (Number.isNaN(Date.parse(String(e)))) errors.push(`tokens[${i}]: expiresAt "${e}" is not a valid ISO date`);
     }
-    for (const key of ["maxRequests", "rateLimitPerMin"] as const) {
+    for (const key of ["maxRequests", "rateLimitPerMin", "maxCookies"] as const) {
       const v = t[key];
       if (v !== undefined && v !== null && (typeof v !== "number" || !Number.isInteger(v) || v <= 0)) {
         errors.push(`tokens[${i}]: ${key} must be a positive integer or null`);
+      }
+    }
+    if (t.cookieNames !== undefined && t.cookieNames !== null) {
+      if (!Array.isArray(t.cookieNames)) errors.push(`tokens[${i}]: cookieNames must be an array of names`);
+      else if (t.cookieNames.some((n) => typeof n !== "string" || n === "")) {
+        errors.push(`tokens[${i}]: cookieNames entries must be non-empty strings`);
+      }
+    }
+  }
+  if (r.adminCanProxy !== undefined && typeof r.adminCanProxy !== "boolean") {
+    errors.push("adminCanProxy must be a boolean");
+  }
+  if (r.defaults !== undefined && r.defaults !== null) {
+    const d = r.defaults;
+    if (d.maxCookies !== undefined && d.maxCookies !== null && (typeof d.maxCookies !== "number" || !Number.isInteger(d.maxCookies) || d.maxCookies <= 0)) {
+      errors.push("defaults.maxCookies must be a positive integer or null");
+    }
+    if (d.cookieNames !== undefined && d.cookieNames !== null) {
+      if (!Array.isArray(d.cookieNames)) errors.push("defaults.cookieNames must be an array of names");
+      else if (d.cookieNames.some((n) => typeof n !== "string" || n === "")) {
+        errors.push("defaults.cookieNames entries must be non-empty strings");
       }
     }
   }
@@ -306,7 +374,7 @@ export function createScopedToken(
   policy: Policy,
   name: string,
   domains: string[],
-  options: { expiresIn?: string; maxRequests?: number | null; rateLimitPerMin?: number | null; paths?: string[] | null } = {},
+  options: { expiresIn?: string; maxRequests?: number | null; rateLimitPerMin?: number | null; paths?: string[] | null; maxCookies?: number | null; cookieNames?: string[] | null } = {},
 ): { policy: Policy; token: string; entry: TokenEntry } {
   const clean = name.trim();
   if (clean === "" || /[^A-Za-z0-9._-]/.test(clean)) {
@@ -323,6 +391,8 @@ export function createScopedToken(
     expiresAt: options.expiresIn !== undefined ? new Date(Date.now() + parseDuration(options.expiresIn)).toISOString() : null,
     maxRequests: options.maxRequests ?? null,
     rateLimitPerMin: options.rateLimitPerMin ?? null,
+    maxCookies: options.maxCookies ?? null,
+    cookieNames: options.cookieNames ?? null,
     rotatedAt: null,
   };
   const token = `rct_${randomBytes(24).toString("base64url")}`;

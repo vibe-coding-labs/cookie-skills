@@ -78,7 +78,8 @@ node src/cli.ts cookies --browser chrome --domain github.com --count # 匹配条
 
 ```bash
 node src/cli.ts policy deny "*.bank.cn"        # 域名策略：deny 优先于一切
-node src/cli.ts policy token add ci --domains github.com   # 签发只限 github.com 的作用域 token
+node src/cli.ts policy token add ci --domains github.com --max-cookies 5 --cookie-names user_session   # 作用域 token + 数量/名单限制
+node src/cli.ts policy lockdown               # Agent 默认关闭：default=deny + admin token 只管治理，注入必须用签发的 token
 node src/cli.ts audit show --limit 20          # 审计：token 指纹/域名/注入数（无 Cookie 值，query 已剥除）
 node src/cli.ts audit query --status 5xx --since 24h --group-by host   # 组合条件查询 + 分组统计
 node src/cli.ts audit query --method POST --redactions-min 1 --export incidents.csv   # 导出 CSV（仅脱敏字段）
@@ -98,6 +99,7 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 ```
 
 - **策略判定顺序**：显式 deny > token 作用域 > 显式 allow > default；401=未知 token，403=已认证但被拒；
+- **Cookie 数量控制**：token 级 `--max-cookies`（超限 403 cookie_cap，不静默截断）+ `--cookie-names` 名单（过滤候选集），`policy defaults` 提供兜底，token 值优先；`adminCanProxy=false`（`policy admin-proxy off` / `policy lockdown`）把管理 token 限制在治理面，Agent 拿到 admin token 也注入不了任何 Cookie；
 - **审计**：JSONL、5MB 轮转、0600，绝不记录 Cookie 名/值，URL query 强制剥除；sha256 哈希链防篡改（`audit verify`，支持多进程交错写入与分段重启）；`audit query` 支持组合条件（`--since/--until/--method/--status <N>|<Nxx>/--redactions-min/--detail/--token-name/--host`）、`--group-by event|host|tokenName|method|status` 分组统计、`--export <file>` 导出 RFC 风格 CSV（只含脱敏后的审计字段）；
 - **MCP**：`node src/cli.ts mcp` 提供三个工具（proxy_request/count/check），进程边界即授权，同样走策略与审计；
 - **便携库**：`store.json` AES-256-GCM 加密落盘，密钥优先存登录钥匙串（`security` 一次性授权）；export 需要 `--confirm`；import 支持 `--merge skip|replace` 冲突策略（默认 skip：已有条目不被导入覆盖）与 `--store <name>` 命名多库（`store.<name>.json`，`serve --store <name>` 可把命名库并入 daemon 注入池）；`store list` 清单、`store rotate-key` 换新 32 字节密钥并整体重加密（设置 READ_COOKIES_STORE_KEY 时拒绝执行）。

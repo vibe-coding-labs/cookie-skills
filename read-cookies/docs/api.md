@@ -100,6 +100,9 @@ daemon 启动时读取 `~/.read-cookies/policy.json`（缺失 = 放行一切，�
 
 - 判定顺序：显式 deny > token 作用域 > 显式 allow > default；
 - 管理 token（token 文件）全量访问；`policy token add` 签发的**作用域 token** 只能访问其域名清单，且调 `/v1/cookies/count` 必须带 `domain`；
+- **Cookie 数量控制**：token 签发时可带 `--max-cookies <k>`（单次请求最多注入 k 条，超出= `403 cookie_cap`，绝不静默截断）与 `--cookie-names a,b`（名单外的一律不注入）；`policy defaults set/show/clear` 设置全策略兜底值，token 未显式设置时继承；
+- **Agent 默认关闭姿势**：`policy admin-proxy off`（policy 字段 `adminCanProxy=false`）后管理 token 不能再调 `/v1/request`、`/v1/check`（403），只剩治理面（policy/audit/report/metrics/count）——Agent 必须持有显式签发的作用域 token；`policy lockdown` 一步到位（default=deny + admin-proxy off）；
+- `policy token add` 还支持 `--max-requests`（总量预算，403 budget_exhausted）、`--rate-limit`（每分钟限速，429）、`--expires-in`（过期）、`policy token rotate`（轮换）；
 - CLI 管理：`policy show | set-default | allow | deny | remove | token add/list/remove`；
 - 401 = 未认证（未知 token），403 = 已认证但被策略拒绝。
 

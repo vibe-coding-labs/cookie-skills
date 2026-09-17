@@ -28,7 +28,7 @@ import { findBrowser, BROWSERS } from "./browsers.ts";
 import { countChromiumCookiesMatching } from "./chromium.ts";
 import { extractFirefoxCookies } from "./firefox.ts";
 import { extractSafariCookies } from "./safari.ts";
-import { loadPolicy, evaluate, watchPolicy, tokenFingerprint, hashToken, chargeUsage, type Policy } from "./policy.ts";
+import { loadPolicy, evaluate, watchPolicy, tokenFingerprint, hashToken, chargeUsage, effectiveCookieControls, CookieCapError, type Policy, type TokenEntry } from "./policy.ts";
 import { AuditLog, auditRequest, type AuditFilter } from "./audit.ts";
 import { buildReport } from "./report.ts";
 import { explainPolicy } from "./policyexplain.ts";
@@ -37,6 +37,31 @@ import { Metrics } from "./metrics.ts";
 import { createStderrLogger, writeLog, type Logger } from "./structlog.ts";
 import { storeEntriesAsCookieEntries, storeFilePath } from "./portablestore.ts";
 import type { CookieEntry } from "./types.ts";
+
+/**
+ * Per-request gather wrapper enforcing a scoped token's cookie quantity
+ * controls: the name allowlist narrows candidates first, then the cap is
+ * checked against the narrowed set. Exceeding the cap throws CookieCapError
+ * (mapped to 403 by the caller) — never a silent truncate, because a
+ * truncated injection changes what the target site sees without telling the
+ * agent why.
+ */
+function withCookieControls(base: CookieGatherer, policy: Policy, entry: TokenEntry | null): CookieGatherer {
+  if (entry === null) return base;
+  const { maxCookies, cookieNames } = effectiveCookieControls(policy, entry);
+  if (maxCookies === null && (cookieNames === null || cookieNames.length === 0)) return base;
+  return async (target, spec) => {
+    const gathered = await base(target, spec);
+    let entries = gathered.entries;
+    if (cookieNames !== null && cookieNames.length > 0) {
+      entries = entries.filter((e) => cookieNames.includes(e.name));
+    }
+    if (maxCookies !== null && entries.length > maxCookies) {
+      throw new CookieCapError(maxCookies, entries.length);
+    }
+    return { entries };
+  };
+}
 
 export const DEFAULT_PORT = 7666;
 export const DEFAULT_TOKEN_FILE = join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "token");
@@ -445,6 +470,13 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
           finish(403);
           return;
         }
+        if (isAdmin && policy.adminCanProxy === false) {
+          metrics.inc("policy_denied_total");
+          audit.write({ event: "policy_deny", tokenFp, url: spec.url, method: spec.method ?? "GET", detail: "admin proxy disabled (adminCanProxy=false)", reqId });
+          sendJson(res, 403, { error: "the admin token is management-only (adminCanProxy=false) — mint a scoped token with `policy token add`" });
+          finish(403);
+          return;
+        }
         if (!rateLimitAllowed(verdict.hash, verdict.entry?.rateLimitPerMin)) {
           metrics.inc("rate_limited_total");
           audit.write({ event: "rate_limited", tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET", detail: `limit ${verdict.entry?.rateLimitPerMin}/min`, reqId });
@@ -468,7 +500,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         }
         inFlight += 1;
         try {
-          const result = await executeProxiedRequest(spec, effectiveGather, null, { redactAll: options.redactAllResponses === true });
+          const controlledGather = withCookieControls(effectiveGather, policy, verdict.entry);
+          const result = await executeProxiedRequest(spec, controlledGather, null, { redactAll: options.redactAllResponses === true });
           served += 1;
           metrics.observeLatency(Date.now() - started);
           metrics.inc("cookies_injected_total", result.cookiesInjected.reduce((n, s2) => n + s2.count, 0));
@@ -487,8 +520,15 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
           finish(200);
         } catch (err) {
           served += 1;
-          sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
-          finish(502);
+          if (err instanceof CookieCapError) {
+            metrics.inc("policy_denied_total");
+            audit.write({ event: "policy_deny", tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET", detail: `cookie_cap allowed=${err.allowed} candidates=${err.candidates}`, reqId });
+            sendJson(res, 403, { error: `policy denied: this request would inject ${err.candidates} cookies but token "${verdict.name ?? ""}" allows ${err.allowed} (maxCookies)` });
+            finish(403);
+          } else {
+            sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
+            finish(502);
+          }
         } finally {
           inFlight -= 1;
         }
@@ -561,6 +601,12 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
           finish(403);
           return;
         }
+        if (isAdmin && policy.adminCanProxy === false) {
+          audit.write({ event: "policy_deny", tokenFp, url: body.url, detail: "admin proxy disabled (adminCanProxy=false)" });
+          sendJson(res, 403, { error: "the admin token is management-only (adminCanProxy=false) — mint a scoped token with `policy token add`" });
+          finish(403);
+          return;
+        }
         const rules: CheckRules = {
           expectStatus: body.expectStatus,
           indicators: body.indicators,
@@ -568,23 +614,34 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         };
         // Check results are facts for the caller; response bodies are redacted
         // because a login endpoint's body may itself contain fresh tokens.
-        const response = await executeProxiedRequest({
-          url: body.url,
-          browser: body.browser ?? "all",
-          profiles: body.profiles,
-          followRedirects: body.followRedirects ?? true,
-          redactResponse: true,
-        }, gather, null, { redactAll: true });
-        const result = evaluateCheck(response, rules);
-        auditRequest(audit, {
-          tokenFp, tokenName: verdict.name, url: body.url, method: "CHECK",
-          status: response.status, cookieCount: response.cookiesInjected.reduce((n, s) => n + s.count, 0),
-          setCookieCount: response.setCookieCount, elapsedMs: response.elapsedMs,
-          redactions: response.redactedOccurrences, event: "check",
-        });
-        sendJson(res, 200, result);
-        finish(200);
-        return;
+        try {
+          const controlledGather = withCookieControls(gather, policy, verdict.entry);
+          const response = await executeProxiedRequest({
+            url: body.url,
+            browser: body.browser ?? "all",
+            profiles: body.profiles,
+            followRedirects: body.followRedirects ?? true,
+            redactResponse: true,
+          }, controlledGather, null, { redactAll: true });
+          const result = evaluateCheck(response, rules);
+          auditRequest(audit, {
+            tokenFp, tokenName: verdict.name, url: body.url, method: "CHECK",
+            status: response.status, cookieCount: response.cookiesInjected.reduce((n, s) => n + s.count, 0),
+            setCookieCount: response.setCookieCount, elapsedMs: response.elapsedMs,
+            redactions: response.redactedOccurrences, event: "check",
+          });
+          sendJson(res, 200, result);
+          finish(200);
+          return;
+        } catch (err) {
+          if (err instanceof CookieCapError) {
+            audit.write({ event: "policy_deny", tokenFp, tokenName: verdict.name, url: body.url, detail: `cookie_cap allowed=${err.allowed} candidates=${err.candidates}` });
+            sendJson(res, 403, { error: `policy denied: this check would inject ${err.candidates} cookies but token "${verdict.name ?? ""}" allows ${err.allowed} (maxCookies)` });
+            finish(403);
+            return;
+          }
+          throw err;
+        }
       }
 
       sendJson(res, 404, { error: `unknown route ${req.method} ${req.url}` });

@@ -109,13 +109,30 @@ consent gates, not silent paths.
 
 Scoped tokens can additionally be constrained at issue time —
 `policy token add <name> --domains <list> [--expires-in 30d] [--max-requests N]
-[--rate-limit 30]`:
+[--rate-limit 30] [--max-cookies K] [--cookie-names a,b]`:
 - **expiry** — denied after the timestamp (policy evaluation);
 - **request budget** — total authorized requests, persisted in `usage.json`,
   enforced server-side (`403 budget_exhausted` when gone);
 - **rate limit** — sliding-window requests/minute, in-process (`429`);
+- **cookie cap** — at most K cookies injected into ONE request; exceeding it
+  is a `403 cookie_cap` denial, never a silent truncate (a truncated
+  injection changes what the target sees without telling the agent why);
+- **cookie name allowlist** — only the listed cookie names may be injected at
+  all; everything else is filtered out of the candidate set before the cap;
+- **policy defaults** — `policy defaults set --max-cookies K [--cookie-names]`
+  stores fallbacks inherited by any token without explicit values;
 - **rotation** — `policy token rotate <name>` issues a new plaintext and
   revokes the old hash immediately, keeping scope and limits.
+
+**Default-closed agent posture.** `policy lockdown` (or the primitives
+`policy set-default deny` + `policy admin-proxy off`) flips the daemon to
+"agents only get explicitly minted scoped tokens": the policy default denies,
+and the admin token becomes management-only (`adminCanProxy=false` — it can
+still read policy/audit/metrics/counts, but `/v1/request` and `/v1/check`
+return 403). Handing an agent the admin token then grants it nothing to
+inject with; a leaked scoped token is fenced by domain, path, expiry,
+budget, rate, name allowlist and cookie cap, and every one of those denials
+is audited with the token fingerprint.
 The policy and usage files are written atomically (tmp + rename) so a crash
 never leaves half an authorization state. The daemon also caps concurrent
 proxied requests (default 8, `503` beyond) and shuts down gracefully on
