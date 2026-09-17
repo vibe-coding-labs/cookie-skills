@@ -80,6 +80,9 @@ node src/cli.ts cookies --browser chrome --domain github.com --count # 匹配条
 node src/cli.ts policy deny "*.bank.cn"        # 域名策略：deny 优先于一切
 node src/cli.ts policy token add ci --domains github.com --max-cookies 5 --cookie-names user_session   # 作用域 token + 数量/名单限制
 node src/cli.ts policy lockdown               # Agent 默认关闭：default=deny + admin token 只管治理，注入必须用签发的 token
+node src/cli.ts authorize request <agent> --domains github.com   # 【Agent 跑】登记待授权请求（无任何权限）
+node src/cli.ts authorize approve <agent> --days 30 --max-cookies 5   # 【用户跑】授权：发 30 天有效期凭证
+node src/cli.ts authorize status <agent> | revoke <agent>        # 查看剩余有效期 / 立即吊销
 node src/cli.ts audit show --limit 20          # 审计：token 指纹/域名/注入数（无 Cookie 值，query 已剥除）
 node src/cli.ts audit query --status 5xx --since 24h --group-by host   # 组合条件查询 + 分组统计
 node src/cli.ts audit query --method POST --redactions-min 1 --export incidents.csv   # 导出 CSV（仅脱敏字段）
@@ -99,6 +102,8 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 ```
 
 - **策略判定顺序**：显式 deny > token 作用域 > 显式 allow > default；401=未知 token，403=已认证但被拒；
+- **Agent 授权流（默认关闭，凭证带 TTL）**：Agent 首次调用必然 401/403 → Agent 跑 `authorize request <名字>`（只登记请求，零权限）→ 用户跑 `authorize approve <名字> --days 7|30 [--domains --max-cookies --cookie-names]` 签发**有有效期的凭证**，明文只写进 `~/.read-cookies/agents/<名字>.token`（0600，Agent 用 `READ_COOKIES_TOKEN_FILE` 读取，不进聊天上下文）；**有效期内不再重复授权；一旦过期 daemon 403 token expired，必须重新 approve**（重签即吊销旧凭证）；`authorize revoke` 随时提前吊销；全程写审计（authorize_grant/revoke）；
+- **回环硬约束**：daemon 只允许绑定 127.0.0.1 / localhost / ::1，任何其他 host 在启动时直接抛错拒绝，listen 后还会二次校验实际绑定地址必须是回环——**不可能暴露到局域网**；
 - **Cookie 数量控制**：token 级 `--max-cookies`（超限 403 cookie_cap，不静默截断）+ `--cookie-names` 名单（过滤候选集），`policy defaults` 提供兜底，token 值优先；`adminCanProxy=false`（`policy admin-proxy off` / `policy lockdown`）把管理 token 限制在治理面，Agent 拿到 admin token 也注入不了任何 Cookie；
 - **审计**：JSONL、5MB 轮转、0600，绝不记录 Cookie 名/值，URL query 强制剥除；sha256 哈希链防篡改（`audit verify`，支持多进程交错写入与分段重启）；`audit query` 支持组合条件（`--since/--until/--method/--status <N>|<Nxx>/--redactions-min/--detail/--token-name/--host`）、`--group-by event|host|tokenName|method|status` 分组统计、`--export <file>` 导出 RFC 风格 CSV（只含脱敏后的审计字段）；
 - **MCP**：`node src/cli.ts mcp` 提供三个工具（proxy_request/count/check），进程边界即授权，同样走策略与审计；

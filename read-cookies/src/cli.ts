@@ -23,6 +23,7 @@ import { toCsv } from "./csv.ts";
 import { buildReport, renderMarkdown, renderHtml } from "./report.ts";
 import { captureSnapshot, loadSnapshots, saveSnapshot, getSnapshot, diffSnapshots, summarizeDiff, defaultSnapshotsFile } from "./snapshot.ts";
 import { explainPolicy } from "./policyexplain.ts";
+import { requestAuthorization, approveAuthorization, authorizationStatus, listAuthorizations, revokeAuthorization } from "./authorize.ts";
 import { storeEntriesAsCookieEntries } from "./portablestore.ts";
 import { AuditLog } from "./audit.ts";
 import { evaluateCheck } from "./sessioncheck.ts";
@@ -89,6 +90,8 @@ interface CliArgs {
   maxRequests: number | null;
   maxCookies: number | null;
   cookieNames: string[];
+  days: number | null;
+  force: boolean;
   rateLimitPerMin: number | null;
   auditEvent: string | null;
   auditHost: string | null;
@@ -127,6 +130,9 @@ Commands:
   status    show daemon/policy/store/keepalive state
   stop      stop a running daemon
   policy    domain allow/deny + scoped API tokens (policy show/token add/explain ...)
+  authorize first-time agent authorization: the AGENT runs "authorize request",
+            the USER runs "authorize approve <agent> --days 7|30" which mints a
+            credential that expires; after expiry the flow repeats
   snapshot  save|list|show|diff cookie-session snapshots (values hashed, never stored)
   audit     show|query|report|verify|clear the audit log (tamper-evident hash chain)
   keys      list localStorage credential key names for an origin (no values)
@@ -198,6 +204,17 @@ Options (export/import):
   --store <name>         operate on a named store (store.<name>.json); the
                          default store is the daemon's injection source
   export requires --confirm (it moves credentials)
+
+Options (authorize):
+  authorize request <agent> [--domains a,b]
+        agent-side: register a pending request (no secrets); reports "valid"
+        and exits 0 while a credential is inside its window
+  authorize approve <agent> --days <n> [--domains a,b] [--max-cookies k]
+        [--cookie-names a,b]
+        user-side: THE authorization act — mints a scoped token that expires
+        after n days and writes it to ~/.read-cookies/agents/<agent>.token
+        (0600); re-approval after (or before) expiry replaces the credential
+  authorize status [<agent>] | revoke <agent>
 
 Options (policy):
   policy show
@@ -299,6 +316,8 @@ function parseArgs(argv: string[]): CliArgs {
     maxRequests: null,
     maxCookies: null,
     cookieNames: [],
+    days: null,
+    force: false,
     rateLimitPerMin: null,
     auditEvent: null,
     auditHost: null,
@@ -401,6 +420,15 @@ function parseArgs(argv: string[]): CliArgs {
           const trimmed = cn.trim();
           if (trimmed !== "") args.cookieNames.push(trimmed);
         }
+        break;
+      case "--days": {
+        const n = Number(next());
+        if (!Number.isInteger(n) || n <= 0) throw new UsageError("--days expects a positive integer (credential validity in days, e.g. 7 or 30)");
+        args.days = n;
+        break;
+      }
+      case "--force":
+        args.force = true;
         break;
       case "--event":
         args.auditEvent = next();
@@ -666,7 +694,7 @@ function parseArgs(argv: string[]): CliArgs {
       throw new UsageError("missing command (run with --help for the list)");
     }
     const cmd = positional[0] ?? "";
-    const KNOWN = ["list", "cookies", "send", "serve", "check", "status", "stop", "store", "snapshot",
+    const KNOWN = ["list", "cookies", "send", "serve", "check", "status", "stop", "store", "snapshot", "authorize",
       "policy", "audit", "keys", "export", "import", "keepalive", "install-service", "uninstall-service", "mcp"];
     if (!KNOWN.includes(cmd)) {
       throw new UsageError(`unknown command "${cmd}" (expected: ${KNOWN.join(" | ")})`);
@@ -1118,6 +1146,78 @@ function positionalArg(index: number): string {
   const v = positional[index];
   if (v === undefined) throw new UsageError(`missing argument #${index}`);
   return v;
+}
+
+/**
+ * Agent authorization flow: request (agent) -> approve (user, mints the
+ * TTL credential) -> status/revoke. See src/authorize.ts for semantics.
+ */
+function runAuthorize(args: CliArgs): number {
+  const out = (o: unknown): void => {
+    process.stdout.write(JSON.stringify(o, null, 2) + "\n");
+  };
+  const op = positionalArg(1);
+  if (op === "request") {
+    const agent = positionalArg(2);
+    const r = requestAuthorization(agent, args.domainsScope);
+    if (r.status === "valid") {
+      out({ status: "valid", agent, expiresAt: r.binding?.expiresAt, daysLeft: r.binding?.daysLeft, note: "credential still within its validity window — no re-authorization needed" });
+      return 0;
+    }
+    out({
+      status: r.status,
+      agent,
+      code: r.code,
+      note: `waiting for the user: run  read-cookies authorize approve ${agent} --days 7  (then retry with READ_COOKIES_TOKEN_FILE)`,
+    });
+    return 0;
+  }
+  if (op === "approve") {
+    const agent = positionalArg(2);
+    if (args.days === null) throw new UsageError("authorize approve requires --days <n> (credential validity, e.g. 7 or 30)");
+    const r = approveAuthorization(agent, {
+      days: args.days,
+      domains: args.domainsScope,
+      maxCookies: args.maxCookies,
+      cookieNames: args.cookieNames.length > 0 ? args.cookieNames : null,
+    });
+    out({
+      authorized: true,
+      agent,
+      expiresAt: r.binding.expiresAt,
+      days: args.days,
+      domains: r.binding.domains,
+      maxCookies: r.binding.maxCookies,
+      cookieNames: r.binding.cookieNames,
+      tokenFile: r.tokenFile,
+      note: "credential written (0600). Agent side: READ_COOKIES_TOKEN_FILE=<tokenFile> or --token-file; re-authorization required after expiry",
+    });
+    return 0;
+  }
+  if (op === "status") {
+    try {
+      const agent = positionalArg(2);
+      const b = authorizationStatus(agent);
+      if (b === null) {
+        out({ agent, authorized: false, note: "no credential — run authorize request, then approve" });
+        return 1;
+      }
+      out({ ...b, note: b.expired ? "EXPIRED — re-authorization required" : "valid within its window" });
+      return b.expired ? 1 : 0;
+    } catch (err) {
+      if (!(err instanceof UsageError)) throw err;
+    }
+    const all = listAuthorizations();
+    out(all);
+    return 0;
+  }
+  if (op === "revoke") {
+    const agent = positionalArg(2);
+    const r = revokeAuthorization(agent);
+    out({ agent, ...r, note: r.revoked ? "credential deleted; holders of the plaintext are cut off immediately" : "no credential existed" });
+    return 0;
+  }
+  throw new UsageError("authorize request <agent> [--domains a,b] | approve <agent> --days 7 [--domains ...] [--max-cookies n] [--cookie-names a,b] | status [<agent>] | revoke <agent>");
 }
 
 /** Cookie session snapshots: save/list/show/diff, values hashed never stored. */
@@ -1583,6 +1683,7 @@ async function main(): Promise<number> {
     if (args.command === "store") return runStore(args);
     if (args.command === "audit") return runAudit(args);
     if (args.command === "snapshot") return runSnapshot(args);
+    if (args.command === "authorize") return runAuthorize(args);
     if (args.command === "keys") return runKeys(args);
     if (args.command === "export") return await runExport(args);
     if (args.command === "import") return runImport(args);

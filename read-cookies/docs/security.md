@@ -101,7 +101,23 @@ legitimate segment (restart/rotation).
 
 ### 6. Local isolation
 
-The daemon binds 127.0.0.1 only, requires a bearer token (admin token in a
+The daemon binds 127.0.0.1 only — as a hard invariant, not a default: any
+non-loopback `host` (0.0.0.0, a LAN IP, `::`) is rejected at startup, and the
+actually-bound address is re-verified after listen. There is no configuration
+path that exposes cookie injection beyond this machine.
+
+**First-use authorization with TTL.** A new agent starts with zero
+capabilities: its first call fails (401/403), and `authorize request <agent>`
+merely registers a pending note. The user's approval —
+`authorize approve <agent> --days 7|30 [...]` — is the single act that mints
+a credential; the plaintext goes to a 0600 per-agent file
+(`~/.read-cookies/agents/<agent>.token`), never through the chat transcript.
+Inside the validity window no re-authorization happens; once expired the
+daemon denies and the flow repeats. Re-approval replaces the credential
+(old plaintext invalidated); `authorize revoke` cuts an agent off instantly.
+Every grant/revoke is audited.
+
+Beyond loopback, every caller still needs a bearer token (admin token in a
 0600 file, plus optional policy-scoped tokens), and domain policy can deny or
 restrict callers per-domain. Chromium decryption requires a macOS keychain
 consent click; Safari requires Full Disk Access — both are user-visible

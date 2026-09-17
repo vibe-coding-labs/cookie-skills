@@ -95,6 +95,8 @@ export interface ServerOptions {
 
 export interface RunningServer {
   port: number;
+  /** the loopback address actually bound (127.0.0.1, localhost or ::1) */
+  host: string;
   tokenFile: string;
   token: string;
   policy: Policy;
@@ -181,7 +183,13 @@ export async function countCookies(browser: string | undefined, domain: string |
 }
 
 export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
+  // Loopback-only is a hard invariant, not a default: any other value is
+  // rejected outright so a caller can never expose cookie injection to the
+  // LAN, not even by accident.
   const host = options.host ?? "127.0.0.1";
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+    throw new Error(`refusing to bind non-loopback address "${host}" — the cookie daemon is local-only by design (allowed: 127.0.0.1, localhost, ::1)`);
+  }
   const requestedPort = options.port ?? DEFAULT_PORT;
   const tokenFile = options.tokenFile ?? DEFAULT_TOKEN_FILE;
   const token = options.token ?? loadOrCreateToken(tokenFile, options.rotateToken ?? false);
@@ -660,12 +668,20 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   });
   const address = httpServer.address();
   const port = typeof address === "object" && address !== null ? address.port : requestedPort;
+  if (typeof address === "object" && address !== null) {
+    // belt and braces: whatever the OS actually bound must be loopback
+    if (address.address !== "127.0.0.1" && address.address !== "::1") {
+      httpServer.close();
+      throw new Error(`bound address ${address.address} is not loopback — refusing to serve`);
+    }
+  }
   if (options.token === undefined) {
     statSync(tokenFile); // sanity: token file must exist
   }
 
   return {
     port,
+    host,
     tokenFile,
     token,
     policy,
