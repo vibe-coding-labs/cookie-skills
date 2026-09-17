@@ -223,6 +223,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
             status: result.status, cookieCount: result.cookiesInjected.reduce((n, s) => n + s.count, 0),
             setCookieCount: result.setCookieCount, elapsedMs: result.elapsedMs,
             redactions: result.redactedOccurrences,
+            detail: spec.scrubSecrets === false ? "scrub=off" : undefined,
           });
           sendJson(res, 200, result);
           finish(200);

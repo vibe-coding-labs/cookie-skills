@@ -54,6 +54,7 @@ interface CliArgs {
   maxRedirects: number;
   timeoutSec: number;
   output: string | null;
+  scrub: boolean;
   port: number;
   tokenFile: string;
   rotateToken: boolean;
@@ -130,6 +131,9 @@ Options (send):
   --max-redirects <n>    default 5
   --timeout <seconds>    default 30
   --output <file>        save the raw response body to a file instead of stdout
+  --no-scrub             return the byte-faithful response: skip the default
+                         scrubbing of injected credentials echoed back by the
+                         target (the opt-out is written to the audit log)
 
 Options (serve):
   --port <n>             listen port (default: ${DEFAULT_PORT})
@@ -225,6 +229,7 @@ function parseArgs(argv: string[]): CliArgs {
     maxRedirects: 5,
     timeoutSec: 30,
     output: null,
+    scrub: true,
     port: DEFAULT_PORT,
     tokenFile: DEFAULT_TOKEN_FILE,
     rotateToken: false,
@@ -268,6 +273,9 @@ function parseArgs(argv: string[]): CliArgs {
         break;
       case "--reveal":
         args.reveal = true;
+        break;
+      case "--no-scrub":
+        args.scrub = false;
         break;
       case "--limit": {
         const n = Number(next());
@@ -625,6 +633,7 @@ function specFor(args: CliArgs): ProxyRequestSpec {
     bodyBase64,
     auth,
     redactResponse: args.redact,
+    scrubSecrets: args.scrub,
     browser: args.browser,
     profiles: args.profiles,
     includeExpired: args.includeExpired,
@@ -667,6 +676,17 @@ async function localCredentialInjector(auth: NonNullable<ProxyRequestSpec["auth"
 
 async function runSend(args: CliArgs): Promise<number> {
   const response = await executeProxiedRequest(specFor(args), browserCookieGatherer, localCredentialInjector);
+  if (args.scrub === false) {
+    // The caller asked for a byte-faithful response; the opt-out must not be silent.
+    new AuditLog().write({
+      event: "request",
+      url: response.url,
+      method: args.method,
+      status: response.status,
+      cookieCount: response.cookiesInjected.reduce((n, s) => n + s.count, 0),
+      detail: "scrub=off",
+    });
+  }
   if (args.format === "text") {
     process.stdout.write(`${formatText(response)}\n`);
   } else {

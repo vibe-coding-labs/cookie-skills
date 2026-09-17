@@ -99,7 +99,7 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 ## 安全边界（工具侧保证）
 
 - **域名作用域**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only Cookie 不发给子域，secure Cookie 不发 http），重定向逐跳重新匹配，跨域自动丢弃 `authorization`——github 的 Cookie 不可能被带去别的域名；
-- **响应剥离与回显脱敏**：上游的 `Set-Cookie` 被丢弃（只报数量），所有端点都不返回 Cookie 名/值；本请求注入过的每个 Cookie 值/localStorage 凭证都会登记，响应体（含 base64）、响应头、重定向 Location 与最终 URL 在返回 Agent 前做**无条件**字面值扫描，命中即替换为 `[REDACTED:*]` 并计数进审计——echo 端点/调试页把值回显进响应也读不到；
+- **响应剥离与回显脱敏**：上游的 `Set-Cookie` 被丢弃（只报数量），所有端点都不返回 Cookie 名/值；本请求注入过的每个 Cookie 值/localStorage 凭证都会登记，响应体（含 base64）、响应头、重定向 Location 与最终 URL 默认做字面值扫描，命中即替换为 `[REDACTED:*]` 并计数进审计——echo 端点/调试页把值回显进响应默认也读不到；**是否脱敏由调用方决定**：`send --no-scrub`（或 spec `scrubSecrets:false`）可拿字节级原样响应，关闭行为写审计（`scrub=off`）；域名作用域注入不受影响；
 - **导出默认脱敏**：`cookies` 命令默认把值显示为 `redacted(len=N)`，`--reveal` 才输出明文，且每次 reveal 写审计日志并向 stderr 告警；
 - **本地隔离**：daemon 只监听 127.0.0.1，除 `/health` 外都要求 Bearer token（自动生成于 `~/.read-cookies/token`，0600）。
 

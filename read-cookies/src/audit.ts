@@ -121,7 +121,7 @@ export class AuditLog {
 /** Convenience for request-shaped events. */
 export function auditRequest(
   log: AuditLog,
-  data: { tokenFp: string; tokenName?: string | null; url: string; method: string; status: number; cookieCount: number; setCookieCount: number; elapsedMs: number; redactions?: number; event?: string },
+  data: { tokenFp: string; tokenName?: string | null; url: string; method: string; status: number; cookieCount: number; setCookieCount: number; elapsedMs: number; redactions?: number; detail?: string; event?: string },
 ): void {
   log.write({
     event: data.event ?? "request",
@@ -133,6 +133,7 @@ export function auditRequest(
     cookieCount: data.cookieCount,
     setCookieCount: data.setCookieCount,
     redactions: data.redactions,
+    detail: data.detail,
     elapsedMs: data.elapsedMs,
   });
 }

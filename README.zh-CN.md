@@ -96,7 +96,7 @@ Agent ◀──(只有响应)─────────   ◀──────
 
 - **域名作用域注入**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only 不发子域、secure 不发 http）；重定向逐跳重新匹配，跨域丢弃 `authorization`；
 - **响应剥离**：上游 `Set-Cookie` 被丢弃（只报数量），所有端点不返回 Cookie 名/值；
-- **回显脱敏（无条件开启）**：本请求注入过的每个值都在进程内登记，响应返回 Agent 前做字面值扫描——响应体（含 base64 三种字节对齐）、响应头、重定向 Location、最终 URL 全覆盖，命中替换为 `[REDACTED:cookie-value]` / `[REDACTED:credential]` 并计数进审计。把工具指向 echo 端点也读不到值；
+- **回显脱敏（默认开启，调用方决定）**：本请求注入过的每个值都在进程内登记，响应返回 Agent 前做字面值扫描——响应体（含 base64 三种字节对齐）、响应头、重定向 Location、最终 URL 全覆盖，命中替换为 `[REDACTED:cookie-value]` / `[REDACTED:credential]` 并计数进审计。流程确实需要原样字节时，调用方传 `scrubSecrets:false`（或 `send --no-scrub`）拿字节级原样响应——关闭行为写审计（`scrub=off`），域名作用域注入不受影响；
 - **导出默认脱敏**：`cookies` 命令默认显示 `redacted(len=N)`，用户显式传 `--reveal` 才输出明文——同时写审计日志并向 stderr 告警；
 - **本地隔离**：daemon 只监听 127.0.0.1，Bearer token 自动生成于 `~/.read-cookies/token`（0600）。
 

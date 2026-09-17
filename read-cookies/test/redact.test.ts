@@ -168,3 +168,44 @@ test("executeProxiedRequest leaves responses untouched when nothing was injected
     close(server);
   }
 });
+
+test("scrubSecrets:false returns the byte-faithful response (caller's decision)", async () => {
+  const { server, url } = await listen((req, res) => {
+    const cookie = req.headers.cookie ?? "";
+    res.writeHead(200, { "content-type": "application/json", "x-echo-cookie": cookie });
+    res.end(JSON.stringify({ headers: { cookie } }));
+  });
+  try {
+    const response = await executeProxiedRequest(
+      { url: `${url}/echo`, scrubSecrets: false },
+      gather([entry()]),
+    );
+    // The caller explicitly asked for the unmodified response — the tool must
+    // not silently rewrite the body the caller's flow depends on.
+    assert.equal(response.body?.includes(SECRET), true, "body must be byte-faithful");
+    assert.equal(response.headers["x-echo-cookie"]?.includes(SECRET), true, "headers must be byte-faithful");
+    assert.equal(response.redactedOccurrences, 0);
+  } finally {
+    close(server);
+  }
+});
+
+test("scrubSecrets:true scrubs exactly like the default (undefined)", async () => {
+  const { server, url } = await listen((req, res) => {
+    const cookie = req.headers.cookie ?? "";
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ headers: { cookie } }));
+  });
+  try {
+    for (const scrubSecrets of [undefined, true]) {
+      const response = await executeProxiedRequest(
+        { url: `${url}/echo`, scrubSecrets },
+        gather([entry()]),
+      );
+      assert.equal(response.body?.includes(SECRET), false, `scrubSecrets=${scrubSecrets} must scrub`);
+      assert.equal(response.body?.includes("[REDACTED:cookie-value]"), true);
+    }
+  } finally {
+    close(server);
+  }
+});

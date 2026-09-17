@@ -61,6 +61,14 @@ export interface ProxyRequestSpec {
   };
   /** mask sensitive JSON values in the response body (key-name based) */
   redactResponse?: boolean;
+  /**
+   * Credential echo-scrubbing for THIS request (default true). The caller owns
+   * the flow: set false when the response must be byte-faithful (the target
+   * legitimately echoes the values, or the body must not be modified). Every
+   * opt-out is recorded in the audit log; domain-scoped injection always
+   * applies regardless.
+   */
+  scrubSecrets?: boolean;
 }
 
 export interface CookieSourceMeta {
@@ -386,7 +394,13 @@ export async function executeProxiedRequest(
       if (spec.saveTo !== undefined) {
         const { writeFileSync } = await import("node:fs");
         writeFileSync(spec.saveTo, raw);
-        const safeUrlSave = scrubber.scrubText(currentUrl.toString());
+        // Raw bytes go to a local file, not to the agent's context; scanning
+        // arbitrary binary for secrets is best-effort at best (see
+        // docs/security.md). The URL is scrubbed like every other surface,
+        // unless the caller disabled scrubbing for this request.
+        const safeUrlSave = spec.scrubSecrets !== false
+          ? scrubber.scrubText(currentUrl.toString())
+          : { text: currentUrl.toString(), hits: 0 };
         return {
           url: safeUrlSave.text,
           status: response.status,
@@ -401,9 +415,6 @@ export async function executeProxiedRequest(
           redirectChain,
           truncated: false,
           elapsedMs: Date.now() - started,
-          // Raw bytes go to a local file, not to the agent's context; scanning
-          // arbitrary binary for secrets is best-effort at best (see
-          // docs/security.md). The URL is still scrubbed for reflected secrets.
           redactedOccurrences: safeUrlSave.hits,
         };
       }
@@ -414,38 +425,45 @@ export async function executeProxiedRequest(
       if (bodyText !== null && (spec.redactResponse === true || options.redactAll === true)) {
         bodyText = redactSensitiveValues(bodyText, contentType);
       }
-      // Credential-value scrubbing is unconditional (the lifeline): any target
-      // can reflect what we sent it — echo endpoints, debug pages, redirect
-      // Locations — and what the agent never sees, it cannot exfiltrate.
+      // Credential echo-scrubbing is on unless the caller opted out for this
+      // request via scrubSecrets:false (audited upstream): any target can
+      // reflect what we sent it — echo endpoints, debug pages, redirect
+      // Locations — and by default the agent never sees those values.
       let redactedOccurrences = 0;
-      if (bodyText !== null) {
-        const scrubbed = scrubber.scrubText(bodyText);
-        bodyText = scrubbed.text;
-        redactedOccurrences += scrubbed.hits;
-      }
-      const safeHeaders: Record<string, string> = {};
-      for (const [name, value] of Object.entries(record)) {
-        const scrubbed = scrubber.scrubText(value);
-        safeHeaders[name] = scrubbed.text;
-        redactedOccurrences += scrubbed.hits;
-      }
-      const safeChain = redirectChain.map((hop) => {
-        const scrubbed = scrubber.scrubText(hop.location);
-        redactedOccurrences += scrubbed.hits;
-        return { status: hop.status, location: scrubbed.text };
-      });
+      let safeHeaders = record;
+      let safeChain = redirectChain;
       let bodyBase64: string | null = !textual && raw.length <= MAX_INLINE_BINARY ? raw.toString("base64") : null;
-      if (bodyBase64 !== null) {
-        const scrubbed = scrubber.scrubBase64(bodyBase64);
-        bodyBase64 = scrubbed.text;
-        redactedOccurrences += scrubbed.hits;
+      let responseUrl = currentUrl.toString();
+      if (spec.scrubSecrets !== false) {
+        if (bodyText !== null) {
+          const scrubbed = scrubber.scrubText(bodyText);
+          bodyText = scrubbed.text;
+          redactedOccurrences += scrubbed.hits;
+        }
+        safeHeaders = {};
+        for (const [name, value] of Object.entries(record)) {
+          const scrubbed = scrubber.scrubText(value);
+          safeHeaders[name] = scrubbed.text;
+          redactedOccurrences += scrubbed.hits;
+        }
+        safeChain = redirectChain.map((hop) => {
+          const scrubbed = scrubber.scrubText(hop.location);
+          redactedOccurrences += scrubbed.hits;
+          return { status: hop.status, location: scrubbed.text };
+        });
+        if (bodyBase64 !== null) {
+          const scrubbed = scrubber.scrubBase64(bodyBase64);
+          bodyBase64 = scrubbed.text;
+          redactedOccurrences += scrubbed.hits;
+        }
+        // A redirect Location can echo injected values into the query string,
+        // which ends up in the reported url — scrub it like any other surface.
+        const scrubbedUrl = scrubber.scrubText(currentUrl.toString());
+        responseUrl = scrubbedUrl.text;
+        redactedOccurrences += scrubbedUrl.hits;
       }
-      // A redirect Location can echo injected values into the query string,
-      // which ends up in the reported url — scrub it like any other surface.
-      const scrubbedUrl = scrubber.scrubText(currentUrl.toString());
-      redactedOccurrences += scrubbedUrl.hits;
       return {
-        url: scrubbedUrl.text,
+        url: responseUrl,
         status: response.status,
         statusText: response.statusText,
         headers: safeHeaders,

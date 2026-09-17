@@ -43,7 +43,9 @@ export function toolDefinitions(): McpToolDefinition[] {
       description:
         "Perform an HTTP request with matching browser cookies injected server-side. " +
         "Returns ONLY the response (status/headers/body + injection metadata); cookie values never appear. " +
-        "spec: {url (required), method, headers, params, body, bodyBase64, browser, profiles, followRedirects, redactResponse}",
+        "Injected credentials found echoed in the response are replaced with [REDACTED:*] by default; " +
+        "set scrubSecrets:false to receive the byte-faithful response (the opt-out is audited). " +
+        "spec: {url (required), method, headers, params, body, bodyBase64, browser, profiles, followRedirects, redactResponse, scrubSecrets}",
       inputSchema: {
         type: "object",
         required: ["url"],
@@ -58,6 +60,7 @@ export function toolDefinitions(): McpToolDefinition[] {
           profiles: { type: "array", items: { type: "string" } },
           followRedirects: { type: "boolean" },
           redactResponse: { type: "boolean" },
+          scrubSecrets: { type: "boolean", description: "default true — set false for a byte-faithful response (audited)" },
         },
       },
     },

@@ -98,11 +98,11 @@ Agent ◀──(response only)────   ◀──────────�
 
 - **Domain-scoped injection**: only cookies matching the target URL's domain suffix are sent (host-only cookies don't go to subdomains, secure cookies don't go over http); redirects are re-matched hop by hop, and `authorization` is dropped on cross-origin redirects;
 - **Response stripping**: upstream `Set-Cookie` is discarded (only the count is reported); no endpoint ever returns cookie names or values;
-- **Echo-proof scrubbing (always on)**: every value injected during a request is registered in-process, and the response is scanned for those literal values before it reaches the agent — body (including base64 at all three byte alignments), response header values, redirect `Location`s and the final URL. Hits are replaced with `[REDACTED:cookie-value]` / `[REDACTED:credential]` and counted into the audit log. Pointing the tool at an echo endpoint therefore cannot leak values into the agent's context;
+- **Echo scrubbing (default on, caller decides)**: every value injected during a request is registered in-process, and the response is scanned for those literal values before it reaches the agent — body (including base64 at all three byte alignments), response header values, redirect `Location`s and the final URL. Hits are replaced with `[REDACTED:cookie-value]` / `[REDACTED:credential]` and counted into the audit log. When a flow genuinely needs the byte-faithful response, the caller passes `scrubSecrets: false` (or `send --no-scrub`); the opt-out is audited (`scrub=off`) and domain-scoped injection is unaffected;
 - **Export masked by default**: the `cookies` command prints `redacted(len=N)` unless the user explicitly passes `--reveal` — which is announced on stderr and written to the audit log;
 - **Local isolation**: the daemon listens on 127.0.0.1 only; its bearer token is auto-generated at `~/.read-cookies/token` (0600).
 
-Full threat model — guarantees and honest limits — in [read-cookies/docs/security.md](read-cookies/docs/security.md).
+Full threat model — guarantees, honest limits, and the caller-controlled scrub toggle — in [read-cookies/docs/security.md](read-cookies/docs/security.md).
 
 **Ground rules:**
 

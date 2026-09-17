@@ -34,7 +34,7 @@ hops an agent-supplied `authorization` header is dropped. This is enforced in
 `httpproxy.ts` *after* the gatherer returns, so even a misbehaving gatherer
 cannot leak values cross-domain.
 
-### 2. Response credential scrubbing (what comes back) — always on
+### 2. Response credential scrubbing (what comes back) — default on, per-request opt-out
 
 Domain scoping controls where values go; **scrubbing controls what returns**.
 Any target can reflect what was sent to it — an echo endpoint
@@ -52,8 +52,12 @@ literal values:
 
 Hits are replaced with `[REDACTED:cookie-value]` / `[REDACTED:credential]` and
 counted in `ProxyResponse.redactedOccurrences`, which is written to the audit
-log per request. Scrubbing is **unconditional and has no opt-out** — it is the
-mechanism, not a preference.
+log per request. **The caller decides per request**: `scrubSecrets: false` in
+the request spec (or `send --no-scrub`) returns the byte-faithful response for
+flows that legitimately depend on the echoed values. Scrubbing is still the
+default, and every opt-out is recorded in the audit log (`scrub=off`) — the
+tool's contract is *default-safe plus visible, auditable choice*, not
+paternalism. Domain-scoped injection (invariant 1) always applies regardless.
 
 Known bounds: only *exact substring* matches are replaced, and secrets shorter
 than 8 bytes are skipped in free text (a 1–4 character value would corrupt
