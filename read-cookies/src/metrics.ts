@@ -116,7 +116,7 @@ export class Metrics {
    */
   renderPrometheus(): string {
     const lines: string[] = [];
-    const emit = (name: string, value: number): void => lines.push(`read_cookies_${name} ${value}`);
+    const emit = (name: string, value: number): void => { lines.push(`read_cookies_${name} ${value}`); };
     emit("uptime_seconds", this.uptimeSec);
     emit("in_flight_requests", this.inFlight);
     const lat = this.latency();

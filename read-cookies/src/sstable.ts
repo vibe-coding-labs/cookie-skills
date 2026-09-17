@@ -51,6 +51,7 @@ function readVarint(buf: Buffer, offset: number): { value: number; next: number 
   for (let i = 0; i < 10; i++) {
     if (pos >= buf.length) return null;
     const b = buf[pos];
+    if (b === undefined) return null;
     pos += 1;
     result += (b & 0x7f) * Math.pow(2, shift);
     if ((b & 0x80) === 0) return { value: result, next: pos };
@@ -76,7 +77,8 @@ const CRC32C_TABLE = (() => {
 export function crc32c(buf: Buffer): number {
   let crc = 0xffffffff;
   for (let i = 0; i < buf.length; i++) {
-    crc = CRC32C_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+    const byte = buf[i] ?? 0;
+    crc = (CRC32C_TABLE[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
   }
   return (crc ^ 0xffffffff) >>> 0;
 }
@@ -108,6 +110,7 @@ export function snappyDecompress(src: Buffer): Buffer | null {
     let pos = lenHeader.next;
     while (pos < src.length) {
       const tag = src[pos];
+      if (tag === undefined) return null;
       pos += 1;
       const kind = tag & 0x03;
       if (kind === 0) {
@@ -121,7 +124,7 @@ export function snappyDecompress(src: Buffer): Buffer | null {
           if (pos + extra > src.length) return null;
           length = 0;
           for (let i = 0; i < extra; i++) {
-            length += src[pos + i] * Math.pow(256, i);
+            length += (src[pos + i] ?? 0) * Math.pow(256, i);
           }
           pos += extra;
           length += 1;
@@ -137,12 +140,12 @@ export function snappyDecompress(src: Buffer): Buffer | null {
         if (kind === 1) {
           length = 4 + ((tag >> 2) & 0x07);
           if (pos >= src.length) return null;
-          offset = ((tag >> 5) << 8) | src[pos];
+          offset = ((tag >> 5) << 8) | (src[pos] ?? 0);
           pos += 1;
         } else if (kind === 2) {
           length = (tag >> 2) + 1;
           if (pos + 2 > src.length) return null;
-          offset = src[pos] + src[pos + 1] * 256;
+          offset = (src[pos] ?? 0) + (src[pos + 1] ?? 0) * 256;
           pos += 2;
         } else {
           length = (tag >> 2) + 1;
@@ -153,7 +156,7 @@ export function snappyDecompress(src: Buffer): Buffer | null {
         if (offset === 0 || offset > outPos || outPos + length > uncompressedLen) return null;
         // overlapping copies must be expanded byte-by-byte (RLE pattern)
         for (let i = 0; i < length; i++) {
-          out[outPos] = out[outPos - offset];
+          out[outPos] = out[outPos - offset] ?? 0;
           outPos += 1;
         }
       }

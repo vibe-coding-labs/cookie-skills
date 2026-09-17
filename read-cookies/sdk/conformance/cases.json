@@ -1,0 +1,27 @@
+{
+  "$comment": "Language-agnostic conformance scenarios. @up is substituted with the fixture upstream base URL. Client-driven cases exercise the language SDK; protocol-driven cases (error-*) exercise the daemon HTTP surface with raw requests.",
+  "upstream": {
+    "echo": { "status": 200, "behavior": "echo method+url+Cookie header back in a text body" },
+    "redirect/2": { "status": 302, "behavior": "two hops then 200 final" },
+    "redirect/3": { "status": 302, "behavior": "three hops then 200 final" },
+    "propfind": { "status": 207, "behavior": "echo the request method (WebDAV verbs pass through)" }
+  },
+  "secret": "CONFORMANCE_SECRET_do_not_leak",
+  "cases": [
+    { "id": "request-json-body", "client": true, "spec": { "url": "@up/echo", "method": "POST", "headers": { "content-type": "application/json" }, "body": "{\"ping\":1}" }, "expect": { "status": 200 } },
+    { "id": "count-domain", "client": true, "kind": "count", "spec": { "browser": "chrome", "domain": "127.0.0.1" }, "expect": { "totalIsInteger": true } },
+    { "id": "redirect-follow-3", "client": true, "spec": { "url": "@up/redirect/3", "followRedirects": true }, "expect": { "status": 200, "redirectsGte": 3 } },
+    { "id": "redirect-no-follow", "client": true, "spec": { "url": "@up/redirect/2" }, "expect": { "status": 302, "redirects": 0 } },
+    { "id": "scrub-echo-default", "client": true, "kind": "scrub", "spec": { "url": "@up/echo" }, "expect": { "bodyNotContains": "@secret", "redactedGte": 1 } },
+    { "id": "scrub-off-byte-faithful", "client": true, "kind": "scrub-off", "spec": { "url": "@up/echo", "scrubSecrets": false }, "expect": { "bodyContains": "@secret" } },
+    { "id": "webdav-verb-propfind", "client": true, "spec": { "url": "@up/propfind", "method": "PROPFIND" }, "expect": { "status": 207 } },
+    { "id": "query-params", "client": true, "spec": { "url": "@up/echo", "params": { "q": "a b" } }, "expect": { "status": 200, "urlContains": "q=a+b" } },
+    { "id": "protocol-401-no-token", "client": false, "protocol": { "path": "/v1/request", "method": "POST", "auth": "none", "body": "{\"url\":\"@up/echo\"}" }, "expect": { "status": 401 } },
+    { "id": "protocol-401-bad-token", "client": false, "protocol": { "path": "/v1/request", "method": "POST", "auth": "wrong", "body": "{\"url\":\"@up/echo\"}" }, "expect": { "status": 401 } },
+    { "id": "protocol-404-unknown-route", "client": false, "protocol": { "path": "/v1/nope", "method": "GET", "auth": "admin" }, "expect": { "status": 404 } },
+    { "id": "protocol-400-bad-json", "client": false, "protocol": { "path": "/v1/request", "method": "POST", "auth": "admin", "body": "{not json" }, "expect": { "status": 400 } },
+    { "id": "protocol-502-unreachable", "client": false, "protocol": { "path": "/v1/request", "method": "POST", "auth": "admin", "body": "{\"url\":\"http://127.0.0.1:1/x\",\"timeoutMs\":500}" }, "expect": { "status": 502 } },
+    { "id": "protocol-health-no-auth", "client": false, "protocol": { "path": "/health", "method": "GET", "auth": "none" }, "expect": { "status": 200 } },
+    { "id": "protocol-metrics-admin-only", "client": false, "protocol": { "path": "/v1/metrics", "method": "GET", "auth": "none" }, "expect": { "status": 403 } }
+  ]
+}

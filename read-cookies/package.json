@@ -12,7 +12,8 @@
     "test": "node --test \"test/*.test.ts\"",
     "lint:sdk": "node sdk/lint.mjs",
     "verify:sdk": "node sdk/verify.mjs",
-    "selftest:sdk": "node sdk/selftests.mjs"
+    "selftest:sdk": "node sdk/selftests.mjs",
+    "conformance": "node sdk/conformance.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

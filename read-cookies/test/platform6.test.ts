@@ -167,7 +167,7 @@ function buildPrefixedSst(entries: { key: Buffer; value: Buffer }[]): Buffer {
   const parts: Buffer[] = [];
   const restartEvery = 2;
   const restarts: number[] = [];
-  let lastKey = Buffer.alloc(0);
+  let lastKey: Buffer = Buffer.alloc(0);
   let pos = 0;
   for (const e of entries) {
     if (pos % restartEvery === 0) restarts.push(pos);
@@ -186,6 +186,7 @@ function buildPrefixedSst(entries: { key: Buffer; value: Buffer }[]): Buffer {
 
   // index: single entry, separator = last key, handle -> the one block
   const last = entries[entries.length - 1];
+  if (last === undefined) throw new Error("empty entries fixture");
   const handle = Buffer.concat([varintBuf(0), varintBuf(payload.length)]);
   const indexEntries = [varintBuf(0), varintBuf(last.key.length), varintBuf(handle.length), last.key, handle];
   const indexPayload = Buffer.concat([...indexEntries, u32le(0), u32le(1)]);

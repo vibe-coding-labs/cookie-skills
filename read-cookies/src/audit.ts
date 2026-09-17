@@ -60,6 +60,20 @@ export interface AuditFilter {
   tokenName?: string;
   /** only records at or after this ISO timestamp */
   since?: string;
+  /** only records at or before this ISO timestamp */
+  until?: string;
+  /** case-insensitive HTTP method match */
+  method?: string;
+  /** status class like "2xx" / "4xx" */
+  statusClass?: string;
+  /** status >= statusMin */
+  statusMin?: number;
+  /** status <= statusMax */
+  statusMax?: number;
+  /** redactions >= redactionsMin (0 matches records without the field) */
+  redactionsMin?: number;
+  /** case-insensitive substring match on the detail field */
+  detailContains?: string;
   /** return at most this many records (most recent last) */
   limit?: number;
 }
@@ -197,15 +211,49 @@ export class AuditLog {
     }
   }
 
-  /** Filtered view of the history, oldest first. */
+  /** Filtered view of the history, oldest first. All conditions AND-combine. */
   query(filter: AuditFilter = {}): AuditEvent[] {
     const sinceMs = filter.since !== undefined ? Date.parse(filter.since) : NaN;
+    const untilMs = filter.until !== undefined ? Date.parse(filter.until) : NaN;
+    const method = filter.method?.toLowerCase();
     let events = this.allLines().map(parseLine);
     if (filter.event !== undefined) events = events.filter((e) => e.event === filter.event);
     if (filter.host !== undefined) events = events.filter((e) => e.host === filter.host);
     if (filter.tokenName !== undefined) events = events.filter((e) => e.tokenName === filter.tokenName);
     if (!Number.isNaN(sinceMs)) events = events.filter((e) => e.ts !== undefined && Date.parse(e.ts) >= sinceMs);
+    if (!Number.isNaN(untilMs)) events = events.filter((e) => e.ts !== undefined && Date.parse(e.ts) <= untilMs);
+    if (method !== undefined) events = events.filter((e) => (e.method ?? "").toLowerCase() === method);
+    if (filter.statusClass !== undefined) {
+      const cls = filter.statusClass;
+      events = events.filter((e) => e.status !== undefined && `${Math.floor(e.status / 100)}xx` === cls.toLowerCase());
+    }
+    const statusMin = filter.statusMin;
+    const statusMax = filter.statusMax;
+    const redactionsMin = filter.redactionsMin;
+    if (statusMin !== undefined) events = events.filter((e) => e.status !== undefined && e.status >= statusMin);
+    if (statusMax !== undefined) events = events.filter((e) => e.status !== undefined && e.status <= statusMax);
+    if (redactionsMin !== undefined) events = events.filter((e) => (e.redactions ?? 0) >= redactionsMin);
+    if (filter.detailContains !== undefined) {
+      const needle = filter.detailContains.toLowerCase();
+      events = events.filter((e) => (e.detail ?? "").toLowerCase().includes(needle));
+    }
     return typeof filter.limit === "number" ? events.slice(-filter.limit) : events;
+  }
+
+  /**
+   * Aggregate counts grouped by a top-level field, plus totals. Used by
+   * `audit query --group-by <field>` for quick "what happened" summaries.
+   */
+  groupBy(field: "event" | "host" | "tokenName" | "method" | "status", filter: AuditFilter = {}): { groups: Record<string, number>; total: number } {
+    const groups: Record<string, number> = {};
+    let total = 0;
+    for (const e of this.query(filter)) {
+      const raw = (e as unknown as Record<string, unknown>)[field];
+      const key = raw === undefined || raw === null || raw === "" ? "(none)" : String(raw);
+      groups[key] = (groups[key] ?? 0) + 1;
+      total += 1;
+    }
+    return { groups, total };
   }
 
   read(limit = 100): AuditEvent[] {

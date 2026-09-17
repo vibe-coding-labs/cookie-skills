@@ -93,7 +93,7 @@ function buildSst(blocks: { entries: { key: Buffer; value: Buffer }[]; compress?
       parts.push(varintBuf(0), varintBuf(e.key.length), varintBuf(e.value.length), e.key, e.value);
     }
     let payload = Buffer.concat([...parts, u32le(0), u32le(1)]); // restart at 0, one restart
-    if (block.compress) payload = snappyLiteralCompress(payload);
+    if (block.compress) payload = Buffer.from(snappyLiteralCompress(payload));
     const trailer = Buffer.concat([Buffer.from([block.compress ? 1 : 0]), u32le(maskCrc(crc32c(payload)))]);
     handles.push({ offset, size: payload.length });
     body.push(Buffer.concat([payload, trailer]));
@@ -104,7 +104,10 @@ function buildSst(blocks: { entries: { key: Buffer; value: Buffer }[]; compress?
   const indexParts: Buffer[] = [];
   blocks.forEach((block, i) => {
     const last = block.entries[block.entries.length - 1];
-    const handle = Buffer.concat([varintBuf(handles[i].offset), varintBuf(handles[i].size)]);
+    if (last === undefined) throw new Error("empty block in fixture");
+    const h = handles[i];
+    if (h === undefined) throw new Error("missing handle");
+    const handle = Buffer.concat([varintBuf(h.offset), varintBuf(h.size)]);
     indexParts.push(varintBuf(0), varintBuf(last.key.length), varintBuf(handle.length), last.key, handle);
   });
   const indexPayload = Buffer.concat([...indexParts, u32le(0), u32le(1)]);
@@ -159,7 +162,7 @@ test("readSsTable detects corruption: bad magic, truncated file, tampered block"
 
   const buf = buildSst([{ entries: [{ key: internalKey("https://x.com", "k", 1), value: Buffer.from("v") }] }]);
   const corrupted = Buffer.from(buf);
-  corrupted[10] ^= 0xff; // tamper with the data block
+  corrupted[10] = (corrupted[10] ?? 0) ^ 0xff; // tamper with the data block
   const verdict = readSsTable(corrupted);
   assert.ok(
     verdict.errors.some((e) => e.includes("crc32c mismatch") || e.includes("malformed")) || verdict.entries.length <= 1,

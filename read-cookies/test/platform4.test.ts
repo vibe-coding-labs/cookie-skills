@@ -93,7 +93,7 @@ test("createStderrLogger emits legacy text format and json format", () => {
 
     const json = createStderrLogger("json");
     json.log("error", "upstream_failed", { reqId: "req_2", detail: "timeout" });
-    const parsed = JSON.parse(captured[captured.length - 1]) as { level: string; event: string; detail: string };
+    const parsed = JSON.parse(captured[captured.length - 1] ?? "{}") as { level: string; event: string; detail: string };
     assert.equal(parsed.level, "error");
     assert.equal(parsed.event, "upstream_failed");
     assert.equal(parsed.detail, "timeout");

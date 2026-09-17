@@ -107,6 +107,18 @@ daemon 启动时读取 `~/.read-cookies/policy.json`（缺失 = 放行一切，�
 
 `~/.read-cookies/audit.log`（JSONL，5MB 轮转保留一代，0600）：每次凭证触碰记录时间、token 指纹（sha256 前 12 位）、token 名、**host + 路径（query 强制剥除）**、注入 Cookie 数、状态。绝不记录 Cookie 名/值。CLI：`audit show [--limit N] | audit clear`；`READ_COOKIES_DISABLE_AUDIT=1` 可关闭（不建议）。
 
+**防篡改哈希链**：每条记录携带 `prev`（上一条哈希）与 `hash`（sha256），`audit verify` 从旧到新走链校验，任何中间记录被修改/删除/插入都会报出首个断链行号；链尾按每次写入重新探测，多个进程交错追加不会分叉，旧版本的无哈希记录作为链起点容忍。
+
+**组合条件查询**：`audit query` 按任意条件组合过滤并统计/导出：
+
+```bash
+node src/cli.ts audit query --status 5xx --since 24h                 # 近 24h 的 5xx
+node src/cli.ts audit query --method POST --host api.github.com --group-by tokenName
+node src/cli.ts audit query --redactions-min 1 --detail timeout --export out.csv
+```
+
+条件（全部 AND）：`--event`、`--host`、`--token-name`、`--since/--until`（ISO 或 `30s/10m/2h/1d` 相对值）、`--method`（大小写不敏感）、`--status`（`4xx` 状态类或精确状态码）、`--redactions-min`、`--detail`（子串，大小写不敏感）、`--limit`（取最近 N 条）。`--group-by event|host|tokenName|method|status` 输出分组计数；`--export <file>` 导出 RFC 风格 CSV（0600，只含审计已脱敏字段）。
+
 ### 响应头语义
 
 返回的 `headers` 描述的是**解压后**交给你的那份 body：上游的 `content-encoding`（gzip/br 等 fetch 已自动解压）与 `content-length`（指压缩尺寸）会被剥离，真实大小以 `bytes` 为准；`set-cookie` 同样被剥离，只留 `setCookieCount`。

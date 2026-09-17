@@ -80,6 +80,8 @@ node src/cli.ts cookies --browser chrome --domain github.com --count # 匹配条
 node src/cli.ts policy deny "*.bank.cn"        # 域名策略：deny 优先于一切
 node src/cli.ts policy token add ci --domains github.com   # 签发只限 github.com 的作用域 token
 node src/cli.ts audit show --limit 20          # 审计：token 指纹/域名/注入数（无 Cookie 值，query 已剥除）
+node src/cli.ts audit query --status 5xx --since 24h --group-by host   # 组合条件查询 + 分组统计
+node src/cli.ts audit query --method POST --redactions-min 1 --export incidents.csv   # 导出 CSV（仅脱敏字段）
 node src/cli.ts check --url https://github.com/notifications --indicator github   # 会话存活三态判定
 node src/cli.ts keys --browser chrome --auth-origin https://example.com           # localStorage 凭证 key 名（无值）
 node src/cli.ts send --url https://api.example.com/me --auth-key auth_token --auth-origin https://example.com  # localStorage 凭证注入为 Bearer
@@ -92,7 +94,7 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 ```
 
 - **策略判定顺序**：显式 deny > token 作用域 > 显式 allow > default；401=未知 token，403=已认证但被拒；
-- **审计**：JSONL、5MB 轮转、0600，绝不记录 Cookie 名/值，URL query 强制剥除；
+- **审计**：JSONL、5MB 轮转、0600，绝不记录 Cookie 名/值，URL query 强制剥除；sha256 哈希链防篡改（`audit verify`，支持多进程交错写入与分段重启）；`audit query` 支持组合条件（`--since/--until/--method/--status <N>|<Nxx>/--redactions-min/--detail/--token-name/--host`）、`--group-by event|host|tokenName|method|status` 分组统计、`--export <file>` 导出 RFC 风格 CSV（只含脱敏后的审计字段）；
 - **MCP**：`node src/cli.ts mcp` 提供三个工具（proxy_request/count/check），进程边界即授权，同样走策略与审计；
 - **便携库**：`store.json` AES-256-GCM 加密落盘，密钥优先存登录钥匙串（`security` 一次性授权）；export 需要 `--confirm`；import 支持 `--merge skip|replace` 冲突策略（默认 skip：已有条目不被导入覆盖）与 `--store <name>` 命名多库（`store.<name>.json`，`serve --store <name>` 可把命名库并入 daemon 注入池）；`store list` 清单、`store rotate-key` 换新 32 字节密钥并整体重加密（设置 READ_COOKIES_STORE_KEY 时拒绝执行）。
 - **保活历史与告警**：每次 keepalive 执行写入历史环形缓冲（`keepalive history [--job <n>]`）；失败告警钩子 `keepalive alert url <webhook> | command <argv> | every <n> | clear`，在 ok→fail 转换及每 N 次连续失败时触发（webhook POST / 命令 stdin JSON，尽力而为）；`keepalive alert every <n>` 配合冷却窗口（`cooldownMinutes`）防止风暴，只有成功送达的告警才计入冷却。
@@ -109,4 +111,4 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 - **Chromium 系**：Cookie 存于 `<profile>/Network/Cookies`（SQLite，先复制到临时目录再读）。`encrypted_value` 用 v10 前缀 AES-128-CBC：密钥 = PBKDF2-HMAC-SHA1(钥匙串 "Safe Storage" 条目, "saltysalt", 1003 轮, 16 字节)，IV 为 16 个 `0x20`；钥匙串条目通过 `security find-generic-password -wa <浏览器名>` 读取。Chrome 130+ 解密后剥离明文前 32 字节 `SHA256(host_key)`。
 - **Firefox**：`Profiles/*/cookies.sqlite` 明文直读。**Safari**：自实现 `Cookies.binarycookies` 二进制解析。
 
-零运行时依赖：只用 Node 内置模块（`node:sqlite`、`node:crypto`、`node:http`/`fetch`）。测试：`npm install && npm test`（含代理链路端到端与回显脱敏专项）。威胁模型见 docs/security.md。
+零运行时依赖：只用 Node 内置模块（`node:sqlite`、`node:crypto`、`node:http`/`fetch`）。测试：`npm install && npm test`（含代理链路端到端与回显脱敏专项）；`npm run conformance` 用同一份场景清单（sdk/conformance/cases.json）驱动 8 种语言 SDK 客户端 + daemon 原始 HTTP 协议用例做一致性验证。威胁模型见 docs/security.md。

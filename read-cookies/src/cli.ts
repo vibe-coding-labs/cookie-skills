@@ -26,7 +26,8 @@ import { importEntries, loadStore, saveStore, getStoreKey, listStores, storeFile
 import { loadConfig, saveConfig, addJob, removeJob, startScheduler, loadHistory, type KeepaliveAlertConfig } from "./keepalive.ts";
 import { installService, uninstallService } from "./launchd.ts";
 import { startMcpServer } from "./mcp.ts";
-import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 
@@ -83,6 +84,13 @@ interface CliArgs {
   auditHost: string | null;
   auditTokenName: string | null;
   since: string | null;
+  until: string | null;
+  auditMethod: string | null;
+  status: string | null;
+  redactionsMin: number | null;
+  detail: string | null;
+  groupBy: string | null;
+  exportFile: string | null;
   version: boolean;
   mergeMode: "skip" | "replace";
   store: string | null;
@@ -270,6 +278,13 @@ function parseArgs(argv: string[]): CliArgs {
     auditHost: null,
     auditTokenName: null,
     since: null,
+    until: null,
+    auditMethod: null,
+    status: null,
+    redactionsMin: null,
+    detail: null,
+    groupBy: null,
+    exportFile: null,
     version: false,
     mergeMode: "skip",
     store: null,
@@ -360,6 +375,64 @@ function parseArgs(argv: string[]): CliArgs {
         break;
       case "--since":
         args.since = next();
+        break;
+      case "--until":
+        args.until = next();
+        break;
+      case "--method":
+        args.auditMethod = next();
+        break;
+      case "--status":
+        args.status = next();
+        break;
+      case "--redactions-min": {
+        const n = Number(next());
+        if (!Number.isInteger(n) || n < 0) throw new UsageError("--redactions-min expects a non-negative integer");
+        args.redactionsMin = n;
+        break;
+      }
+      case "--detail":
+        args.detail = next();
+        break;
+      case "--group-by": {
+        const v = next();
+        if (!["event", "host", "tokenName", "method", "status"].includes(v)) {
+          throw new UsageError("--group-by expects event|host|tokenName|method|status");
+        }
+        args.groupBy = v;
+        break;
+      }
+      case "--export":
+        args.exportFile = next();
+        break;
+      case "--until":
+        args.until = next();
+        break;
+      case "--method":
+        args.auditMethod = next();
+        break;
+      case "--status":
+        args.status = next();
+        break;
+      case "--redactions-min": {
+        const n = Number(next());
+        if (!Number.isInteger(n) || n < 0) throw new UsageError("--redactions-min expects a non-negative integer");
+        args.redactionsMin = n;
+        break;
+      }
+      case "--detail":
+        args.detail = next();
+        break;
+      case "--group-by": {
+        const v = next();
+        if (!["event", "host", "tokenName", "method", "status"].includes(v)) {
+          throw new UsageError("--group-by expects event|host|tokenName|method|status");
+        }
+        args.groupBy = v;
+        break;
+      }
+      case "--export":
+        args.exportFile = next();
         break;
       case "--version":
       case "-v":
@@ -948,18 +1021,68 @@ function runAudit(args: CliArgs): number {
     return verdict.ok ? 0 : 1;
   }
   // default (and explicit "show"): filtered view
+  const filter = auditFilterFrom(args);
+  const events = log.query(filter);
+  if (positionalArg(1) === "query") {
+    if (args.groupBy !== null) {
+      const { groups, total } = log.groupBy(args.groupBy as "event" | "host" | "tokenName" | "method" | "status", filter);
+      process.stdout.write(JSON.stringify({ groupBy: args.groupBy, total, groups }, null, 2) + "\n");
+      return 0;
+    }
+    if (args.exportFile !== null) {
+      const csv = eventsToCsv(events);
+      writeFileSync(args.exportFile, csv, { mode: 0o600 });
+      process.stdout.write(JSON.stringify({ exported: events.length, file: args.exportFile, format: "csv", note: "sanitized fields only — the audit layer never stored values" }) + "\n");
+      return 0;
+    }
+  }
+  process.stdout.write(JSON.stringify(events, null, 2) + "\n");
+  return 0;
+}
+
+/** Shared filter construction for `audit show` and `audit query`. */
+function auditFilterFrom(args: CliArgs): import("./audit.ts").AuditFilter {
   const since = args.since !== null
     ? (/^\d+[smhd]$/.test(args.since) ? new Date(Date.now() - parseDuration(args.since)).toISOString() : args.since)
     : undefined;
-  const events = log.query({
+  const filter: import("./audit.ts").AuditFilter = {
     event: args.auditEvent ?? undefined,
     host: args.auditHost ?? undefined,
     tokenName: args.auditTokenName ?? undefined,
     since,
+    until: args.until ?? undefined,
+    method: args.auditMethod ?? undefined,
+    detailContains: args.detail ?? undefined,
     limit: args.limit,
-  });
-  process.stdout.write(JSON.stringify(events, null, 2) + "\n");
-  return 0;
+  };
+  if (args.status !== null) {
+    const cls = /^(\d)xx$/i.exec(args.status);
+    if (cls !== null && cls[1] !== undefined) filter.statusClass = cls[1] + "xx";
+    else {
+      const n = Number(args.status);
+      if (!Number.isInteger(n)) throw new UsageError('--status expects "4xx" or a numeric status');
+      filter.statusMin = n;
+      filter.statusMax = n;
+    }
+  }
+  if (args.redactionsMin !== null) filter.redactionsMin = args.redactionsMin;
+  return filter;
+}
+
+const CSV_COLUMNS = ["ts", "event", "host", "path", "method", "status", "cookieCount", "setCookieCount", "redactions", "tokenName", "reqId", "detail"] as const;
+
+/** RFC-4180-ish CSV with sanitized audit fields only. */
+export function eventsToCsv(events: import("./audit.ts").AuditEvent[]): string {
+  const escape = (v: unknown): string => {
+    const str = v === undefined || v === null ? "" : String(v);
+    return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+  };
+  const rows = [CSV_COLUMNS.join(",")];
+  for (const e of events) {
+    const rec = e as unknown as Record<string, unknown>;
+    rows.push(CSV_COLUMNS.map((c) => escape(rec[c])).join(","));
+  }
+  return rows.join("\n") + "\n";
 }
 
 async function runCheck(args: CliArgs): Promise<number> {
@@ -1260,7 +1383,6 @@ async function main(): Promise<number> {
     throw err;
   }
   if (args.version) {
-    const { fileURLToPath } = await import("node:url");
     const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
     let version = "unknown";
     try { version = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string }).version ?? version; } catch { /* dev checkout */ }
@@ -1327,11 +1449,17 @@ async function main(): Promise<number> {
   }
 }
 
-main()
-  .then((code) => process.exit(code))
-  .catch((err) => {
-    process.stderr.write(`fatal: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
-    process.exit(1);
-  });
+// Only auto-run when executed directly (node src/cli.ts ...); importing this
+// module (tests, tooling) must stay side-effect free.
+const invokedDirectly = process.argv[1] !== undefined
+  && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) {
+  main()
+    .then((code) => process.exit(code))
+    .catch((err) => {
+      process.stderr.write(`fatal: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
+      process.exit(1);
+    });
+}
 
 export {};

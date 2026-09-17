@@ -53,6 +53,14 @@ export function parseLogRecords(buf: Buffer): { records: LogRecord[]; corruptBlo
       offset = (Math.floor(offset / 32768) + 1) * 32768;
       continue;
     }
+    if (length > 32768 - 7 || offset + 7 + length > buf.length) {
+      // A record length that overflows its 32 KiB block (or the file itself —
+      // a torn final write) is unrecoverable framing damage: stop scanning,
+      // count it, and keep whatever healthy records came before.
+      corruptBlocks += 1;
+      pending = null;
+      break;
+    }
     const payload = buf.subarray(offset + 7, offset + 7 + length);
     offset += 7 + length;
     const actual = maskCrc(crc32(payload) >>> 0);

@@ -8,14 +8,19 @@ on:
 jobs:
   gates:
     # The suite exercises macOS-specific paths (Keychain stubs, binarycookies,
-    # Safari container layout), so the primary gate runs on macOS with the
-    # minimum supported Node version.
+    # Safari container layout), so the primary gate runs on macOS — across a
+    # Node version matrix to catch both minimum-version and current-version
+    # behavior drift.
     runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22.18.0, 24.x]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.18.0
+          node-version: ${{ matrix.node-version }}
       - name: Typecheck
         run: npm run typecheck
         working-directory: read-cookies
@@ -48,6 +53,31 @@ jobs:
           go-version: stable
       - name: Live SDK verification
         run: npm run verify:sdk
+        working-directory: read-cookies
+        env:
+          READ_COOKIES_HOME: ${{ runner.temp }}/read-cookies-home
+
+  test-linux:
+    # Most of the suite is platform-independent (policy, audit, sstable,
+    # localstorage, conformance fixtures); running it on Linux catches
+    # portability regressions early. Known macOS-only cases still pass here
+    # because they use fixtures, not the real browser stores.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+      - name: Typecheck
+        run: npm run typecheck
+        working-directory: read-cookies
+      - name: Tests
+        run: npm test
+        working-directory: read-cookies
+        env:
+          READ_COOKIES_HOME: ${{ runner.temp }}/read-cookies-home
+      - name: SDK conformance (drivers + daemon protocol cases)
+        run: npm run conformance
         working-directory: read-cookies
         env:
           READ_COOKIES_HOME: ${{ runner.temp }}/read-cookies-home
