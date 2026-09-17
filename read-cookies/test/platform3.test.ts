@@ -24,10 +24,10 @@ test("shouldAlert pages on transition and every Nth consecutive failure", () => 
   const failing = (n: number): KeepaliveJob => job({ consecutiveErrors: n });
   assert.equal(shouldAlert(failing(0)), false, "healthy job never alerts");
   assert.equal(shouldAlert(failing(1)), true, "ok->fail transition alerts");
-  assert.equal(shouldAlert(failing(2), 5), false);
-  assert.equal(shouldAlert(failing(5), 5), true, "every 5th consecutive failure re-alerts");
-  assert.equal(shouldAlert(failing(10), 5), true);
-  assert.equal(shouldAlert(failing(3), 1), true, "alertEvery=1 alerts on every failure");
+  assert.equal(shouldAlert(failing(2), { alertEvery: 5 }), false);
+  assert.equal(shouldAlert(failing(5), { alertEvery: 5 }), true, "every 5th consecutive failure re-alerts");
+  assert.equal(shouldAlert(failing(10), { alertEvery: 5 }), true);
+  assert.equal(shouldAlert(failing(3), { alertEvery: 1 }), true, "alertEvery=1 alerts on every failure");
 });
 
 test("history ring buffer caps per job and keeps newest last", () => {

@@ -27,6 +27,8 @@ export interface KeepaliveJob {
   lastStatus?: "ok" | "fail" | "error";
   lastError?: string | null;
   consecutiveErrors?: number;
+  /** ISO timestamp of the last alert actually sent (cooldown bookkeeping) */
+  lastAlertAt?: string | null;
 }
 
 export interface KeepaliveAlertConfig {
@@ -36,6 +38,8 @@ export interface KeepaliveAlertConfig {
   command?: string[];
   /** alert on transition ok->fail AND on every Nth consecutive failure (default 5) */
   alertEvery?: number;
+  /** minimum minutes between two alerts for the same job (default 0 = off) */
+  cooldownMinutes?: number;
 }
 
 export interface KeepaliveConfig {
@@ -201,12 +205,20 @@ export async function runJob(job: KeepaliveJob): Promise<{ result: CheckResult; 
  * Decide whether this run should page the alert hook: on the ok->fail
  * transition (consecutiveErrors === 1) and on every alertEvery-th further
  * consecutive failure (default 5) so a long outage pings periodically without
- * spamming every interval.
+ * spamming every interval. A cooldown window (alert.cooldownMinutes) further
+ * suppresses re-alerts for the same job regardless of cadence.
  */
-export function shouldAlert(job: KeepaliveJob, alertEvery = 5): boolean {
+export function shouldAlert(job: KeepaliveJob, alert?: KeepaliveAlertConfig, now = Date.now()): boolean {
   const failures = job.consecutiveErrors ?? 0;
   if (failures <= 0) return false;
-  return failures === 1 || failures % Math.max(1, alertEvery) === 0;
+  const every = Math.max(1, alert?.alertEvery ?? 5);
+  if (!(failures === 1 || failures % every === 0)) return false;
+  const cooldownMinutes = alert?.cooldownMinutes ?? 0;
+  if (cooldownMinutes > 0 && job.lastAlertAt !== undefined && job.lastAlertAt !== null) {
+    const elapsedMs = now - Date.parse(job.lastAlertAt);
+    if (Number.isFinite(elapsedMs) && elapsedMs < cooldownMinutes * 60_000) return false;
+  }
+  return true;
 }
 
 /** Deliver a failure notification; returns an error string on failure, null on success. */
@@ -272,10 +284,15 @@ export function startScheduler(
           durationMs,
           detail: result.failed.join(", "),
         };
-        if (updated.lastStatus !== "ok" && config.alert !== undefined && shouldAlert(updated, config.alert.alertEvery)) {
+        if (updated.lastStatus !== "ok" && config.alert !== undefined && shouldAlert(updated, config.alert)) {
           const alertErr = await sendAlert(config.alert, entry);
           entry.alert = alertErr === null ? "ok" : "error";
           if (alertErr !== null) entry.alertError = alertErr;
+          if (alertErr === null) {
+            // only a *delivered* alert starts the cooldown window
+            config.jobs[i] = { ...updated, lastAlertAt: new Date().toISOString() };
+            changed = true;
+          }
         }
         saveHistory(appendHistory(loadHistory(historyFile), entry), historyFile);
       }

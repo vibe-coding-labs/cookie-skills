@@ -138,6 +138,8 @@ SIGTERM/SIGINT with a final audit event.
   8 bytes are not scrubbed from free text at all.
 - **`saveTo` files** bypass body scrubbing (bytes never enter the response).
 - The audit hash chain is tamper-evident, not tamper-proof (see invariant 5).
+- `/v1/metrics` (admin token only) exposes operational counters and latency
+  percentiles only — no hosts, URLs, token names or values by construction.
 - Encrypted portable exports are protected by the passphrase (AES-256-GCM +
   scrypt); a weak passphrase is a weak export.
 

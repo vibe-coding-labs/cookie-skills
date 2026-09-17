@@ -135,6 +135,15 @@ function lint({ write = false } = {}) {
   for (const lang of LANGS) {
     if (ids.has(lang.id)) errors.push(`duplicate id: ${lang.id}`);
     ids.add(lang.id);
+    // every language directory must carry its own usage README; root-level
+    // files (e.g. bash's curl.md) are covered by the sdk/README.md itself
+    const fileDir = dirname(lang.file);
+    const readmeDir = fileDir === "." ? SDK_DIR : join(SDK_DIR, fileDir);
+    try {
+      accessSync(join(readmeDir, "README.md"), constants.R_OK);
+    } catch {
+      errors.push(`${lang.id}: missing README.md (run gen-docs.mjs)`);
+    }
     const file = join(SDK_DIR, lang.file);
     try {
       accessSync(file, constants.R_OK);

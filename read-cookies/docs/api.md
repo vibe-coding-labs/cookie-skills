@@ -74,6 +74,12 @@ node src/cli.ts serve            # 默认 127.0.0.1:7666，后台运行加 nohup
 
 `GET /health`（免鉴权）返回 `{ok, service, version, uptimeSec, requestsServed, inFlight}`——无敏感信息，可用于监控。
 
+### GET /v1/metrics（仅 admin token）
+
+Prometheus 文本格式（默认）或 `?format=json` 的 JSON 快照：请求总数/状态类分布、策略拒绝、限速、预算耗尽、脱敏次数、注入 Cookie 数、延迟分位（count/avg/p50/p95/max，近 1024 次窗口）。**无主机、无 URL、无 token 名**——运维形态可观测，业务细节不可见。scoped token 一律 403。
+
+`serve` 的 stderr 日志支持结构化格式：`READ_COOKIES_LOG_FORMAT=json` 时每行一个 JSON 对象（ts/level/event/reqId/status/durationMs 等），默认保持人类可读单行。`serve --store <name>`（可重复）把命名便携库并入注入池（30s TTL 缓存，逐跳仍按域名作用域过滤）。
+
 ### 域名策略与 Token 作用域
 
 daemon 启动时读取 `~/.read-cookies/policy.json`（缺失 = 放行一切，按需收紧）：

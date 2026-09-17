@@ -116,8 +116,8 @@ Full threat model — guarantees, honest limits, and the caller-controlled scrub
 - **Tamper-evident audit log**: JSONL on disk (token fingerprint, domain, counts, redactions, request id), query strings force-stripped, 5 MB rotation; a sha256 hash chain over every record with `audit verify` pinpointing edits; filtered queries by event/host/token/time
 - **Session check**: `check` / `POST /v1/check` gives a three-state login verdict with response bodies force-redacted
 - **localStorage credentials**: `keys` lists key names (no values), `send --auth-key` injects a localStorage token as a Bearer header (likewise never leaves the process)
-- **Portable credential stores**: `export/import` (AES-256-GCM + scrypt; export requires `--confirm`); imported stores become daemon injection sources, with `--merge skip|replace` conflict policy and named stores (`--store <name>`)
-- **Keepalive**: `keepalive` refreshes sessions on a schedule with exponential backoff on failure; every run lands in a per-job execution history (`keepalive history`), and failure alerts page a webhook or command on the ok→fail transition and every Nth consecutive failure
+- **Portable credential stores**: `export/import` (AES-256-GCM + scrypt; export requires `--confirm`); imported stores become daemon injection sources, with `--merge skip|replace` conflict policy, named stores (`--store <name>`, injectable by the daemon via `serve --store`), master-key rotation (`store rotate-key`) and an admin-only Prometheus `/v1/metrics` endpoint (status classes, denials, redactions, latency percentiles — no hosts, no URLs)
+- **Keepalive**: `keepalive` refreshes sessions on a schedule with exponential backoff on failure; every run lands in a per-job execution history (`keepalive history`), and failure alerts page a webhook or command on the ok→fail transition and every Nth consecutive failure, with a configurable cooldown window to stop alert storms
 - **MCP server**: `node src/cli.ts mcp` — the `proxy_request / count / check` tools, so MCP-native agents need zero code
 - **Lifecycle**: `status/stop` (pid file), `install-service` (LaunchAgent, survives reboots)
 

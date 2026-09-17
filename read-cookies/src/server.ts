@@ -31,6 +31,10 @@ import { extractSafariCookies } from "./safari.ts";
 import { loadPolicy, evaluate, tokenFingerprint, hashToken, chargeUsage, type Policy } from "./policy.ts";
 import { AuditLog, auditRequest } from "./audit.ts";
 import { evaluateCheck, type CheckRules, type CheckResult } from "./sessioncheck.ts";
+import { Metrics } from "./metrics.ts";
+import { createStderrLogger, writeLog, type Logger } from "./structlog.ts";
+import { storeEntriesAsCookieEntries, storeFilePath } from "./portablestore.ts";
+import type { CookieEntry } from "./types.ts";
 
 export const DEFAULT_PORT = 7666;
 export const DEFAULT_TOKEN_FILE = join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "token");
@@ -54,6 +58,10 @@ export interface ServerOptions {
   redactAllResponses?: boolean;
   /** ceiling for concurrent proxied requests; excess gets 503 (default 8) */
   maxConcurrent?: number;
+  /** named portable stores merged into the injection pool (default: only the default store) */
+  stores?: string[];
+  /** stderr log rendering: "text" (default) or "json" */
+  logFormat?: "text" | "json";
   /** injectable cookie source for tests */
   gather?: CookieGatherer;
 }
@@ -67,6 +75,8 @@ export interface RunningServer {
   close: () => Promise<void>;
   /** live counters — no secrets, safe for dashboards */
   stats: () => { uptimeSec: number; requestsServed: number; inFlight: number };
+  /** metrics collector (Prometheus text via /v1/metrics) */
+  metrics: Metrics;
 }
 
 function loadOrCreateToken(tokenFile: string, rotate = false): string {
@@ -156,6 +166,38 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   let inFlight = 0;
   let served = 0;
   let reqCounter = 0;
+  const metrics = new Metrics();
+  const logger: Logger = createStderrLogger(options.logFormat);
+  // Named-store injection: extra portable stores merged into the candidate
+  // pool per hop. Entries carry their own host, and executeProxiedRequest
+  // re-scopes every candidate against the hop URL, so a store entry can never
+  // leak cross-domain. Short TTL cache keeps multi-hop requests from
+  // re-decrypting the store on every hop while staying fresh (30s).
+  const extraStores = (options.stores ?? []).map((n) => n.trim()).filter((n) => n !== "" && n !== "default");
+  let storeCache: { at: number; entries: CookieEntry[] } | null = null;
+  const loadExtraStoreEntries = (): CookieEntry[] => {
+    if (extraStores.length === 0) return [];
+    const now = Date.now();
+    if (storeCache === null || now - storeCache.at > 30_000) {
+      const entries: CookieEntry[] = [];
+      for (const name of extraStores) {
+        try {
+          entries.push(...storeEntriesAsCookieEntries(storeFilePath(name)) as unknown as CookieEntry[]);
+        } catch {
+          // unreadable named store: skip it this round; the error is visible
+          // in the store owner's CLI, not silently fatal for the daemon
+        }
+      }
+      storeCache = { at: now, entries };
+    }
+    return storeCache.entries;
+  };
+  const effectiveGather: CookieGatherer = extraStores.length === 0
+    ? gather
+    : async (target, spec) => {
+        const base = await gather(target, spec);
+        return { entries: [...base.entries, ...loadExtraStoreEntries()] };
+      };
   // Sliding-window rate limiter, one bucket per token hash. In-memory by
   // design: it guards a single daemon process; restart resets it (and the
   // persistent budget in usage.json still applies).
@@ -163,7 +205,10 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
 
   const httpServer = createHttpServer((req, res) => {
     void handle(req, res).catch((err) => {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      // Same double-response guard as the inner catch: late failures after a
+      // successful response must not crash the daemon.
+      if (!res.headersSent) sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      writeLog(logger, "error", "handler_crash", { reqId: "unknown", route: req.url ?? "", detail: err instanceof Error ? err.message : String(err) });
     });
   });
 
@@ -192,19 +237,51 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const started = Date.now();
     const reqId = `req_${String(++reqCounter).padStart(5, "0")}`;
+    let route = req.url ?? "";
     const finish = (status: number): void => {
-      process.stderr.write(`read-cookies serve: [${reqId}] ${req.method} ${req.url} -> ${status} (${Date.now() - started}ms)\n`);
+      const durationMs = Date.now() - started;
+      metrics.inc("requests_total");
+      // status-class breakdown: 2xx ok, 4xx client-side (auth/policy/budget),
+      // 5xx daemon/upstream trouble
+      if (status < 400) metrics.inc("requests_ok_total");
+      else if (status < 500) metrics.inc("requests_client_error_total");
+      else metrics.inc("requests_upstream_error_total");
+      writeLog(logger, "info", "request", {
+        reqId, method: req.method, route, status, durationMs, inFlight,
+      });
     };
     try {
-      if (req.method === "GET" && req.url === "/health") {
+      if (req.method === "GET" && (req.url === "/health" || req.url === "/health/")) {
         sendJson(res, 200, {
           ok: true,
           service: "read-cookies",
           version: 1,
-          uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+          uptimeSec: metrics.uptimeSec,
           requestsServed: served,
           inFlight,
         });
+        finish(200);
+        return;
+      }
+
+      // Metrics: admin token only — counters expose operational shape (status
+      // classes, denial categories) that a scoped token should not be able to
+      // read; no hosts, no URLs, no token names.
+      if (req.method === "GET" && (req.url === "/v1/metrics" || req.url === "/v1/metrics/" || req.url?.startsWith("/v1/metrics?"))) {
+        const authMatchMetrics = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "");
+        const metricsToken = authMatchMetrics?.[1] ?? "";
+        if (metricsToken === "" || !timingSafeEqualStr(metricsToken, token)) {
+          sendJson(res, 403, { error: "metrics require the admin token" });
+          finish(403);
+          return;
+        }
+        const wantsJson = req.url.includes("format=json");
+        if (wantsJson) {
+          sendJson(res, 200, metrics.snapshot());
+        } else {
+          res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+          res.end(metrics.renderPrometheus());
+        }
         finish(200);
         return;
       }
@@ -248,12 +325,14 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         }
         const verdict = authorize(hostname, reqToken);
         if (!verdict.ok) {
-          audit.write({ event: "policy_deny", tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET", detail: verdict.reason });
+          metrics.inc("policy_denied_total");
+          audit.write({ event: "policy_deny", tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET", detail: verdict.reason, reqId });
           sendJson(res, 403, { error: `policy denied: ${verdict.reason}` });
           finish(403);
           return;
         }
         if (!rateLimitAllowed(verdict.hash, verdict.entry?.rateLimitPerMin)) {
+          metrics.inc("rate_limited_total");
           audit.write({ event: "rate_limited", tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET", detail: `limit ${verdict.entry?.rateLimitPerMin}/min`, reqId });
           sendJson(res, 429, { error: `rate limit exceeded for token "${verdict.name}" (${verdict.entry?.rateLimitPerMin}/min)` });
           finish(429);
@@ -261,20 +340,27 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         }
         const charged = chargeUsage(verdict.hash, verdict.entry?.maxRequests);
         if (!charged.allowed) {
+          metrics.inc("budget_exhausted_total");
           audit.write({ event: "budget_exhausted", tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET", detail: `maxRequests=${verdict.entry?.maxRequests}`, reqId });
           sendJson(res, 403, { error: `token "${verdict.name}" exhausted its request budget (maxRequests=${verdict.entry?.maxRequests})` });
           finish(403);
           return;
         }
         if (inFlight >= maxConcurrent) {
+          metrics.inc("busy_total");
           sendJson(res, 503, { error: `busy: ${inFlight} requests in flight (limit ${maxConcurrent})` });
           finish(503);
           return;
         }
         inFlight += 1;
         try {
-          const result = await executeProxiedRequest(spec, gather, null, { redactAll: options.redactAllResponses === true });
+          const result = await executeProxiedRequest(spec, effectiveGather, null, { redactAll: options.redactAllResponses === true });
           served += 1;
+          metrics.observeLatency(Date.now() - started);
+          metrics.inc("cookies_injected_total", result.cookiesInjected.reduce((n, s2) => n + s2.count, 0));
+          metrics.inc("set_cookies_dropped_total", result.setCookieCount);
+          if (result.redactedOccurrences > 0) metrics.inc("redactions_total", result.redactedOccurrences);
+          if (spec.scrubSecrets === false) metrics.inc("scrub_disabled_total");
           auditRequest(audit, {
             tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET",
             status: result.status, cookieCount: result.cookiesInjected.reduce((n, s) => n + s.count, 0),
@@ -390,8 +476,10 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       sendJson(res, 404, { error: `unknown route ${req.method} ${req.url}` });
       finish(404);
     } catch (err) {
-      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
-      finish(400);
+      // The request may already have been answered (e.g. an audit/latency hook
+      // failed after sendJson); never double-respond.
+      if (!res.headersSent) sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      writeLog(logger, "error", "handler_error", { reqId, route, detail: err instanceof Error ? err.message : String(err) });
     }
   }
 
@@ -421,5 +509,6 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       requestsServed: served,
       inFlight,
     }),
+    metrics,
   };
 }

@@ -29,6 +29,8 @@ const has = (cmd) => { try { execSync(`${cmd} --version >/dev/null 2>&1`); retur
 const hasTclsh = () => { try { execSync(`echo 'exit 0' | tclsh 2>/dev/null`); return true; } catch { return false; } };
 // go's flag is `go version`, not `go --version`.
 const hasGo = () => { try { execSync(`go version >/dev/null 2>&1`); return true; } catch { return false; } };
+// macOS /bin/ksh ignores --version; probe with a one-liner.
+const hasKsh = () => { try { execSync(`ksh -c 'exit 0' 2>/dev/null`); return true; } catch { return false; } };
 
 const validates = {
   injected: (out, injected) => injected && out.includes("OK"),
@@ -76,6 +78,10 @@ const CASES = [
       "zsh", "-c",
       `curl -s -X POST ${base}/v1/cookies/count -H "content-type: application/json" ` +
       `-H "authorization: Bearer ${token}" --data-binary '{"browser":"chrome"}'`] },
+  { id: "ksh", validate: validates.countBody, check: hasKsh, run: (base, token, up) => [
+      "ksh", "-c",
+      `curl -s -X POST ${base}/v1/cookies/count -H "content-type: application/json" ` +
+      `-H "authorization: Bearer ${token}" --data-binary '{"browser":"chrome"}'`] },
 ];
 
 const BUILD_CASES = [
@@ -115,6 +121,15 @@ EOT
       "bash", "-c",
       `set -e; cd ${tmp}; ` +
       `READ_COOKIES_TOKEN=${token} READ_COOKIES_BASE_URL=${base} go run ${join(SDK_DIR, "go", "readcookies.go")} --domain 127.0.0.1`] },
+  { id: "bun", check: has("bun"), run: (base, token, tmp) => {
+      const script = join(tmp, "main.mjs");
+      writeFileSync(script,
+        `import { ReadCookiesClient } from ${JSON.stringify(join(SDK_DIR, "node", "read-cookies-client.mjs"))};\n` +
+        `const c = new ReadCookiesClient({ baseUrl: ${JSON.stringify(base)}, token: ${JSON.stringify(token)} });\n` +
+        `const r = await c.count({ browser: "chrome" });\n` +
+        `console.log("BODY", JSON.stringify(r));\n`);
+      return ["bash", "-c", `cd ${tmp} && bun run main.mjs`];
+    } },
   { id: "tcl", check: hasTclsh, run: (base, token, tmp) => {
       const script = join(tmp, "main.tcl");
       writeFileSync(script,

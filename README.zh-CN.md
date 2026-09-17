@@ -114,8 +114,8 @@ Agent ◀──(只有响应)─────────   ◀──────
 - **防篡改审计日志**：JSONL 落盘（token 指纹、域名、计数、脱敏数、请求 id），query 强制剥除，5MB 轮转；全记录 sha256 哈希链，`audit verify` 精确定位篡改；支持按事件/域名/token/时间过滤查询
 - **会话检查**：`check` / `POST /v1/check` 三态判定登录态，响应体强制脱敏
 - **localStorage 凭证**：`keys` 列出 key 名（无值），`send --auth-key` 把 localStorage token 注入为 Bearer（同样不出进程）
-- **便携凭证库**：`export/import`（AES-256-GCM + scrypt，export 需 `--confirm`），导入后成为 daemon 注入源；`--merge skip|replace` 控制冲突策略，`--store <name>` 支持多个命名库
-- **保活调度**：`keepalive` 周期性保活会话，失败指数退避，结果进审计；每次执行写入任务历史（`keepalive history`），失败告警钩子在 ok→fail 转换及每 N 次连续失败时触发（webhook 或命令）
+- **便携凭证库**：`export/import`（AES-256-GCM + scrypt，export 需 `--confirm`），导入后成为 daemon 注入源；`--merge skip|replace` 控制冲突策略，`--store <name>` 多命名库（`serve --store` 可并入 daemon 注入池），`store rotate-key` 主密钥轮换，外加仅 admin 可见的 Prometheus `/v1/metrics` 指标端点（状态类分布、拒绝/脱敏计数、延迟分位——无主机无 URL）
+- **保活调度**：`keepalive` 周期性保活会话，失败指数退避，结果进审计；每次执行写入任务历史（`keepalive history`），失败告警钩子在 ok→fail 转换及每 N 次连续失败时触发（webhook 或命令），支持冷却窗口防告警风暴
 - **MCP server**：`node src/cli.ts mcp` —— `proxy_request / count / check` 三个工具，MCP 原生 Agent 免写代码
 - **生命周期**：`status/stop`（pid 文件）、`install-service`（LaunchAgent 开机常驻）
 

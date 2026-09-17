@@ -223,6 +223,35 @@ export function addEntries(newEntries: StoreEntry[], file: string = defaultStore
   return added + replaced;
 }
 
+/**
+ * Rotate the store master key: decrypt with the CURRENT key, write a fresh
+ * 32-byte key (Keychain first, 0600 file fallback), re-encrypt the store.
+ * Refuses when READ_COOKIES_STORE_KEY is set — that env key would keep
+ * winning over the rotated one and silently lock the store away.
+ */
+export function rotateStoreKey(options: { file?: string; masterKey?: Buffer; nextKey?: Buffer } = {}): { entries: number; keySource: "keychain" | "file" } {
+  if (process.env.READ_COOKIES_STORE_KEY !== undefined && process.env.READ_COOKIES_STORE_KEY !== "") {
+    throw new Error("rotateStoreKey refuses to run with READ_COOKIES_STORE_KEY set: the env key would override the rotated one");
+  }
+  const file = options.file ?? defaultStoreFile();
+  const currentKey = options.masterKey ?? getStoreKey().key;
+  const entries = loadStore(file, currentKey); // decrypt with the current key
+  const newKey = options.nextKey ?? randomBytes(32);
+  if (options.nextKey === undefined) {
+    // Real rotation: persist the fresh key (Keychain first, 0600 file fallback).
+    const hex = newKey.toString("hex");
+    const saved = runSecurity(["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", keychainAccount(), "-w", hex]) !== null;
+    if (!saved) {
+      mkdirSync(home(), { recursive: true, mode: 0o700 });
+      const keyFile = join(home(), "store.key");
+      writeFileSync(keyFile, hex + "\n", { mode: 0o600 });
+      chmodSync(keyFile, 0o600);
+    }
+  }
+  saveStore(entries, file, newKey);
+  return { entries: entries.length, keySource: options.nextKey === undefined ? "keychain" : "file" };
+}
+
 /** Store-backed cookie entries in CookieEntry-compatible shape for the gatherer. */
 export function storeEntriesAsCookieEntries(file: string = defaultStoreFile(), masterKey?: Buffer): {
   host: string; name: string; value: string; path: string; secure: boolean; httpOnly: boolean;

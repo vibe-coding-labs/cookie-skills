@@ -10,7 +10,7 @@ import { chromiumCookieDbPaths } from "./browsers.ts";
 import { deriveKey, decryptCookieValue } from "./crypto.ts";
 import { getSafeStorageSecret } from "./keychain.ts";
 import { chromiumToIso } from "./time.ts";
-import { withSqliteCopy, tableExists, prepareBigInt, asNumber, asInt, asString, asBuffer } from "./sqlite.ts";
+import { withSqliteCopy, tableExists, prepareBigInt, pragmaTableColumns, asNumber, asInt, asString, asBuffer } from "./sqlite.ts";
 import { matchesFilters, applyLimit } from "./filter.ts";
 
 const COOKIE_QUERY = `SELECT name, value, encrypted_value, host_key, path,
@@ -52,14 +52,32 @@ function rowToEntry(row: RawRow, browserKey: string, profile: string, hasCreatio
     path: asString(row["path"]),
     secure: asInt(row["is_secure"]) !== 0,
     httpOnly: asInt(row["is_httponly"]) !== 0,
-    sameSite: sameSiteName(asInt(row["samesite"])),
+    sameSite: row["samesite"] === undefined ? "unspecified" : sameSiteName(asInt(row["samesite"])),
     createdAt,
     expiresAt,
     session: expiresAt === null,
   };
 }
 
+/** All cookie columns the reader understands; ancient schemas may lack some. */
+const COOKIE_COLUMNS = ["name", "value", "encrypted_value", "host_key", "path", "creation_utc", "expires_utc", "is_secure", "is_httponly", "samesite"] as const;
+
+/**
+ * Schema drift tolerance: select only the columns that actually exist instead
+ * of failing the whole profile; falls back to the historical try-both queries
+ * when PRAGMA yields nothing usable.
+ */
 function queryRows(db: DatabaseSync): { rows: RawRow[]; hasCreation: boolean } {
+  const present = new Set(pragmaTableColumns(db, "cookies"));
+  if (present.size > 0) {
+    const columns = COOKIE_COLUMNS.filter((c) => present.has(c));
+    if (columns.length > 0) {
+      return {
+        rows: prepareBigInt(db, `SELECT ${columns.join(", ")} FROM cookies`).all() as RawRow[],
+        hasCreation: present.has("creation_utc"),
+      };
+    }
+  }
   try {
     return { rows: prepareBigInt(db, COOKIE_QUERY).all() as RawRow[], hasCreation: true };
   } catch {
