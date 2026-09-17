@@ -239,6 +239,10 @@ function decodeBlockEntries(payload: Buffer): { key: Buffer; value: Buffer }[] {
     out.push({ key, value });
     lastKey = key;
   }
+  if (process.env.SST_TRACE === "1") {
+    process.stderr.write(`TRACE decodeBlockEntries: ${out.length} entries, dataLen=${dataLen}, payload=${payload.length}\n`);
+    for (const e of out) process.stderr.write(`  key=${JSON.stringify(e.key.toString("utf8"))} vlen=${e.value.length}\n`);
+  }
   return out;
 }
 
@@ -297,5 +301,6 @@ export function readSsTable(buf: Buffer): SsTableResult {
       entries.push({ ...split, value: val });
     }
   }
+  if (process.env.SST_TRACE === "1") process.stderr.write(`TRACE readSsTable: ${entries.length} entries, errors=${JSON.stringify(errors)}\n`);
   return { entries, errors };
 }

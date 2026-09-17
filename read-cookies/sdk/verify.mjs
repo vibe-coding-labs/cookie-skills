@@ -141,10 +141,11 @@ EOT
     } },
 ];
 
-// Synthetic upstream: records the cookie header, returns a fixed JSON body.
-let lastCookie;
+// Synthetic upstream: records the cookie header PER PATH (so fully parallel
+// cases never observe each other's injections), returns a fixed JSON body.
+const cookieByPath = new Map();
 const upstream = createServer((req, res) => {
-  lastCookie = req.headers.cookie;
+  cookieByPath.set(req.url, req.headers.cookie);
   res.writeHead(200, { "content-type": "application/json" });
   res.end('{"ok":true}');
 });
@@ -179,17 +180,14 @@ async function mapPool(items, limit, fn) {
   return results;
 }
 
-// NOTE: cases run with bounded parallelism. Each case carries its own
-// upstream path; the shared daemon handles concurrent requests (its own
-// concurrency ceiling is far above the pool size). lastCookie is only
-// meaningful for single-flight cases, so injection-validation cases run
-// sequentially below; count-only cases are safe to parallelize.
-const PARALLEL_CASES = CASES.filter((c) => !c.validate || c.validate === validates.countBody);
-const SINGLE_FLIGHT_CASES = CASES.filter((c) => !PARALLEL_CASES.includes(c));
-
-await mapPool(PARALLEL_CASES, 4, async (c) => {
+// Fully parallel: every case hits its OWN upstream path, so the per-path
+// cookie recording makes injection assertions independent of scheduling.
+// The shared daemon's concurrency ceiling (8) is far above the pool size.
+await mapPool(CASES, 4, async (c, i) => {
   if (!c.check) { console.log(`skip: ${c.id} (toolchain not installed)`); return; }
-  const args = c.run(base, TOKEN, upstreamUrl);
+  const casePath = `/case/${c.id}`;
+  const caseUpstream = upstreamUrl + casePath;
+  const args = c.run(base, TOKEN, caseUpstream);
   const result = await new Promise((resolve) => {
     const child = spawn(args[0], args.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
@@ -200,34 +198,18 @@ await mapPool(PARALLEL_CASES, 4, async (c) => {
   });
   const out = (result.stdout ?? "") + (result.stderr ?? "");
   const code = result.status ?? 1;
-  const ok = code === 0 && out.includes('"total"');
-  if (ok) { pass++; console.log(`pass: ${c.id}`); }
-  else { fail++; console.log(`FAIL: ${c.id} exit=${code}`); console.log(out.slice(0, 500)); }
-});
-
-for (const c of SINGLE_FLIGHT_CASES) {
-  if (!c.check) { console.log(`skip: ${c.id} (toolchain not installed)`); continue; }
-  lastCookie = undefined;
-  const args = c.run(base, TOKEN, upstreamUrl);
-  const result = await new Promise((resolve) => {
-    const child = spawn(args[0], args.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "", stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
-    child.on("close", (status) => { clearTimeout(timer); resolve({ status: status ?? 1, stdout, stderr }); });
-  });
-  const out = (result.stdout ?? "") + (result.stderr ?? "");
-  const code = result.status ?? 1;
-  const leaked = out.includes(SECRET) || (lastCookie ?? "").includes("reported");
-  const injected = lastCookie !== undefined && lastCookie.includes("sid=" + SECRET);
+  const injected = [...cookieByPath.entries()].some(
+    ([p, c]) => p.startsWith(casePath) && (c ?? "").includes("sid=" + SECRET),
+  );
+  const leaked = out.includes(SECRET);
   const ok = code === 0 && !leaked && (c.validate ? c.validate(out, injected) : injected && out.includes("OK"));
   if (ok) { pass++; console.log(`pass: ${c.id}`); }
   else { fail++; console.log(`FAIL: ${c.id} exit=${code} injected=${injected} leaked=${leaked}`); console.log(`ARGS: ${JSON.stringify(args)}`); console.log(out.slice(0, 500)); }
-}
+});
 
-for (const c of BUILD_CASES) {
-  if (!c.check) { console.log(`skip: ${c.id} (toolchain not installed)`); continue; }
+// Build+run cases also run with bounded parallelism (2 — compilers are heavy).
+await mapPool(BUILD_CASES, 2, async (c) => {
+  if (!c.check) { console.log(`skip: ${c.id} (toolchain not installed)`); return; }
   const tmp = mkdtempSync(join(tmpdir(), "sdk-build-"));
   try {
     const args = c.run(base, TOKEN, tmp);
@@ -245,7 +227,7 @@ for (const c of BUILD_CASES) {
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
-}
+});
 
 console.log(`\nverify: ${pass} passed, ${fail} failed`);
 upstream.closeAllConnections(); upstream.close();

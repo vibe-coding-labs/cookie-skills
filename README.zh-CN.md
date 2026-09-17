@@ -110,7 +110,7 @@ Agent ◀──(只有响应)─────────   ◀──────
 
 ## 凭证治理（平台能力）
 
-- **域名策略**：`policy` 子命令管理 deny/allow 与**作用域 token**（sha256 入库、明文只显示一次），支持过期（`--expires-in`）、请求预算（`--max-requests`）、限速（`--rate-limit`）、即时轮换（`policy token rotate`）与 `policy validate` 校验——不同 Agent 可拿不同域名权限
+- **域名策略**：`policy` 子命令管理 deny/allow、**host+path 路由**（`policy route add <pattern> <allow|deny> --paths "/api/*"`）与**作用域 token**（sha256 入库、明文只显示一次），支持过期、请求预算、限速、路径白名单（`--paths`）、即时轮换与 `policy validate` 校验——不同 Agent 可拿不同域名/路径权限；policy.json 支持热重载，无需重启 daemon
 - **防篡改审计日志**：JSONL 落盘（token 指纹、域名、计数、脱敏数、请求 id），query 强制剥除，5MB 轮转；全记录 sha256 哈希链，`audit verify` 精确定位篡改；支持按事件/域名/token/时间过滤查询
 - **会话检查**：`check` / `POST /v1/check` 三态判定登录态，响应体强制脱敏
 - **localStorage 凭证**：`keys` 列出 key 名（无值），`send --auth-key` 把 localStorage token 注入为 Bearer（同样不出进程）

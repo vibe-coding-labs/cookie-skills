@@ -28,7 +28,7 @@ import { findBrowser, BROWSERS } from "./browsers.ts";
 import { countChromiumCookiesMatching } from "./chromium.ts";
 import { extractFirefoxCookies } from "./firefox.ts";
 import { extractSafariCookies } from "./safari.ts";
-import { loadPolicy, evaluate, tokenFingerprint, hashToken, chargeUsage, type Policy } from "./policy.ts";
+import { loadPolicy, evaluate, watchPolicy, tokenFingerprint, hashToken, chargeUsage, type Policy } from "./policy.ts";
 import { AuditLog, auditRequest } from "./audit.ts";
 import { evaluateCheck, type CheckRules, type CheckResult } from "./sessioncheck.ts";
 import { Metrics } from "./metrics.ts";
@@ -159,8 +159,15 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   const tokenFile = options.tokenFile ?? DEFAULT_TOKEN_FILE;
   const token = options.token ?? loadOrCreateToken(tokenFile, options.rotateToken ?? false);
   const gather = options.gather ?? browserCookieGatherer;
-  const policy = loadPolicy(options.policyFile);
+  let policy = loadPolicy(options.policyFile);
   const audit = options.audit ?? new AuditLog({ enabled: !options.disableAudit });
+  // Hot reload: editing policy.json takes effect without a daemon restart.
+  // Denials and approvals around the switch are both audited.
+  const stopPolicyWatch = watchPolicy(options.policyFile, (next) => {
+    const detail = `default=${next.default} deny=${next.deny.length} allow=${next.allow.length} routes=${next.routes?.length ?? 0} tokens=${next.tokens.length}`;
+    audit.write({ event: "policy_reload", detail });
+    policy = next;
+  });
   const startedAt = Date.now();
   const maxConcurrent = options.maxConcurrent ?? 8;
   let inFlight = 0;
@@ -212,9 +219,9 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     });
   });
 
-  function authorize(hostname: string, reqToken: string): { ok: boolean; reason: string; name: string | null; fp: string; hash: string; entry: import("./policy.ts").TokenEntry | null } {
+  function authorize(hostname: string, reqToken: string, pathname = "/"): { ok: boolean; reason: string; name: string | null; fp: string; hash: string; entry: import("./policy.ts").TokenEntry | null } {
     const isAdmin = reqToken !== "" && timingSafeEqualStr(reqToken, token);
-    const verdict = evaluate(policy, reqToken, isAdmin, hostname);
+    const verdict = evaluate(policy, reqToken, isAdmin, hostname, pathname);
     const entry = isAdmin ? null : (policy.tokens.find((t) => t.tokenHash === hashToken(reqToken)) ?? null);
     return { ok: verdict.verdict === "allow", reason: verdict.reason, name: verdict.tokenName, fp: tokenFingerprint(reqToken), hash: hashToken(reqToken), entry };
   }
@@ -440,7 +447,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
           finish(400);
           return;
         }
-        const verdict = authorize(hostname, reqToken);
+        const verdict = authorize(hostname, reqToken, new URL(body.url).pathname);
         if (!verdict.ok) {
           audit.write({ event: "policy_deny", tokenFp, tokenName: verdict.name, url: body.url, detail: verdict.reason });
           sendJson(res, 403, { error: `policy denied: ${verdict.reason}` });
@@ -501,6 +508,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     audit,
     close: () =>
       new Promise<void>((resolve, reject) => {
+        stopPolicyWatch();
         httpServer.closeAllConnections();
         httpServer.close((err) => (err === undefined ? resolve() : reject(err)));
       }),

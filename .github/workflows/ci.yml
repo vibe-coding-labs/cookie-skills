@@ -32,6 +32,26 @@ jobs:
         run: node sdk/gen-docs.mjs --check
         working-directory: read-cookies
 
+  verify:
+    # Live SDK verification against a real in-process daemon. Cases whose
+    # toolchain the runner lacks skip automatically; the rest run fully
+    # parallel (bounded pool). Requires macOS for the platform-specific suite.
+    runs-on: macos-14
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Live SDK verification
+        run: npm run verify:sdk
+        working-directory: read-cookies
+        env:
+          READ_COOKIES_HOME: ${{ runner.temp }}/read-cookies-home
+
   lint-linux:
     # Platform-independent corpus checks also run on Linux for cheap feedback.
     runs-on: ubuntu-24.04

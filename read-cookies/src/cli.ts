@@ -18,7 +18,7 @@ import { firefoxProfileDbPaths, countFirefoxCookies, extractFirefoxCookies } fro
 import { safariCookiePath, countSafariCookies, extractSafariCookies } from "./safari.ts";
 import { executeProxiedRequest, browserCookieGatherer, type ProxyRequestSpec, type ProxyResponse } from "./httpproxy.ts";
 import { startServer, countCookies, DEFAULT_PORT, DEFAULT_TOKEN_FILE } from "./server.ts";
-import { loadPolicy, savePolicy, createScopedToken, rotateScopedToken, removeScopedToken, validatePolicy, parseDuration, tokenFingerprint } from "./policy.ts";
+import { loadPolicy, savePolicy, createScopedToken, rotateScopedToken, removeScopedToken, validatePolicy, parseDuration, matchPathPattern, tokenFingerprint } from "./policy.ts";
 import { AuditLog } from "./audit.ts";
 import { evaluateCheck } from "./sessioncheck.ts";
 import { scanLocalStorage } from "./localstorage.ts";
@@ -87,6 +87,7 @@ interface CliArgs {
   mergeMode: "skip" | "replace";
   store: string | null;
   stores: string[];
+  paths: string[];
 }
 
 const USAGE = `read-cookies — use cookies stored by local browsers on this Mac (for AI agents)
@@ -184,7 +185,9 @@ Options (policy):
   policy set-default <allow|deny>
   policy allow|deny|remove <domain>
   policy validate
-  policy token add <name> --domains a.com,b.com [--expires-in 30d]
+  policy route add <pattern> <allow|deny> --paths "/api/*,/"
+  policy route list | policy route remove <pattern>
+  policy token add <name> --domains a.com,b.com [--paths "/api/*"] [--expires-in 30d]
         [--max-requests 1000] [--rate-limit 30]   (prints the token once)
   policy token list | policy token rotate <name> | policy token remove <name>
 
@@ -271,6 +274,7 @@ function parseArgs(argv: string[]): CliArgs {
     mergeMode: "skip",
     store: null,
     stores: [],
+    paths: [],
     follow: false,
   maxRedirects: 5,
   timeoutSec: 30,
@@ -367,6 +371,12 @@ function parseArgs(argv: string[]): CliArgs {
         args.mergeMode = v;
         break;
       }
+      case "--paths":
+        for (const p of next().split(",")) {
+          const trimmed = p.trim();
+          if (trimmed !== "") args.paths.push(trimmed);
+        }
+        break;
       case "--store": {
         const name = next();
         args.store = name; // import/export: the single named store
@@ -853,6 +863,22 @@ function runPolicy(args: CliArgs): number {
       const d = positionalArg(2);
       return mutate((p2) => ({ ...p2, allow: p2.allow.filter((x) => x !== d), deny: p2.deny.filter((x) => x !== d) }));
     }
+    case "route": {
+      const op2 = positionalArg(2);
+      if (op2 === "add") {
+        const pattern = positionalArg(3);
+        const verdict = positionalArg(4);
+        if (verdict !== "allow" && verdict !== "deny") throw new UsageError("policy route add expects <pattern> <allow|deny> --paths /api/*");
+        if (args.paths.length === 0) throw new UsageError("policy route add requires --paths /api/*,/other");
+        return mutate((p2) => ({ ...p2, routes: [...(p2.routes ?? []), { pattern, paths: args.paths, verdict }] }));
+      }
+      if (op2 === "remove") {
+        const pattern = positionalArg(3);
+        return mutate((p2) => ({ ...p2, routes: (p2.routes ?? []).filter((rt) => rt.pattern !== pattern) }));
+      }
+      if (op2 === "list") { out((localPolicy().routes ?? [])); return 0; }
+      throw new UsageError("policy route add <pattern> <allow|deny> --paths ... | remove <pattern> | list");
+    }
     case "validate": {
       const errors = validatePolicy(policy);
       out({ valid: errors.length === 0, errors });
@@ -867,6 +893,7 @@ function runPolicy(args: CliArgs): number {
           expiresIn: args.expiresIn ?? undefined,
           maxRequests: args.maxRequests,
           rateLimitPerMin: args.rateLimitPerMin,
+          paths: args.paths.length > 0 ? args.paths : null,
         });
         savePolicy(next, process.env.READ_COOKIES_POLICY_FILE);
         out({ name, domains: args.domainsScope, token, entry, note: "token shown once; stored only as sha256" });
@@ -887,7 +914,7 @@ function runPolicy(args: CliArgs): number {
       throw new UsageError("policy token add|list|rotate|remove");
     }
     default:
-      throw new UsageError("policy show|set-default|allow|deny|remove|validate|token");
+      throw new UsageError("policy show|set-default|allow|deny|remove|route|validate|token");
   }
 }
 

@@ -18,12 +18,21 @@
  * Missing file == { default: "allow", no patterns, no scoped tokens }.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 export const DEFAULT_POLICY_DIR = join(homedir(), ".read-cookies");
 export const DEFAULT_POLICY_FILE = join(process.env.READ_COOKIES_HOME ?? DEFAULT_POLICY_DIR, "policy.json");
+
+/** A host+path scoped routing rule; evaluated after host-level deny. */
+export interface PathRule {
+  /** site pattern, same syntax as allow/deny entries */
+  pattern: string;
+  /** path patterns: "/api/*" prefix, "/health" exact, "*" everything */
+  paths: string[];
+  verdict: "allow" | "deny";
+}
 
 export interface TokenEntry {
   name: string;
@@ -31,6 +40,8 @@ export interface TokenEntry {
   tokenHash: string;
   /** site patterns this token may use; empty list = token may use nothing */
   domains: string[];
+  /** optional path scope: when set, the request path must match one pattern */
+  paths?: string[] | null;
   /** ISO timestamp after which the token is denied (optional) */
   expiresAt?: string | null;
   /** total authorized-request budget over the token's lifetime (optional) */
@@ -46,6 +57,8 @@ export interface Policy {
   default: "allow" | "deny";
   deny: string[];
   allow: string[];
+  /** host+path routing rules, evaluated after host-level deny, before token scope */
+  routes?: PathRule[];
   tokens: TokenEntry[];
 }
 
@@ -82,16 +95,37 @@ export function normalizePolicy(raw: unknown): Policy {
     default: r.default === "deny" ? "deny" : "allow",
     deny: deny.map(String),
     allow: allow.map(String),
+    routes: (r.routes ?? []).map((rt) => ({
+      pattern: String(rt.pattern),
+      paths: (rt.paths ?? []).map(String),
+      verdict: rt.verdict === "allow" ? "allow" : "deny",
+    })),
     tokens: (r.tokens ?? []).map((t) => ({
       name: String(t.name),
       tokenHash: String(t.tokenHash),
       domains: (t.domains ?? []).map(String),
+      paths: t.paths ?? null,
       expiresAt: t.expiresAt ?? null,
       maxRequests: t.maxRequests ?? null,
       rateLimitPerMin: t.rateLimitPerMin ?? null,
       rotatedAt: t.rotatedAt ?? null,
     })),
   };
+}
+
+/**
+ * Path pattern match: "/api/*" is a prefix rule (matches /api and /api/deep/x),
+ * "/health" is exact, "*" matches everything. A trailing slash on either side
+ * is normalized away so "/api/" and "/api" behave identically.
+ */
+export function matchPathPattern(pattern: string, path: string): boolean {
+  if (pattern === "*" || pattern === "/*") return true;
+  const prefix = pattern.endsWith("/*");
+  let base = prefix ? pattern.slice(0, -2) : pattern;
+  base = base.length > 1 ? base.replace(/\/+$/, "") : base;
+  const target = path.length > 1 ? path.replace(/\/+$/, "") : path;
+  if (prefix) return target === base || target.startsWith(base + "/");
+  return target === base;
 }
 
 export function savePolicy(policy: Policy, file?: string): void {
@@ -142,7 +176,53 @@ export function validatePolicy(raw: unknown): string[] {
       if (typeof p !== "string" || p.trim() === "") errors.push(`${key}: pattern must be a non-empty string`);
     }
   }
+  for (const [i, rt] of (r.routes ?? []).entries()) {
+    if (typeof rt.pattern !== "string" || rt.pattern.trim() === "") errors.push(`routes[${i}]: pattern must be a non-empty string`);
+    if (!Array.isArray(rt.paths) || rt.paths.length === 0) errors.push(`routes[${i}]: paths must be a non-empty array`);
+    if (rt.verdict !== "allow" && rt.verdict !== "deny") errors.push(`routes[${i}]: verdict must be allow|deny`);
+  }
+  for (const [i, t] of (r.tokens ?? []).entries()) {
+    if (t.paths !== undefined && t.paths !== null && (!Array.isArray(t.paths) || t.paths.length === 0)) {
+      errors.push(`tokens[${i}]: paths must be a non-empty array or null`);
+    }
+  }
   return errors;
+}
+
+/**
+ * Hot reload: polls the policy file's mtime and re-reads it on change. The
+ * callback receives the freshly loaded policy; a corrupt intermediate state
+ * (partial write) keeps the previous policy — atomic saves make this a
+ * rarely-taken safety net. Returns a disposer.
+ */
+export function watchPolicy(
+  file: string | undefined,
+  onChange: (policy: Policy) => void,
+  intervalMs = 2000,
+): () => void {
+  const f = policyFile(file);
+  let lastMtime = 0;
+  try {
+    lastMtime = statSync(f).mtimeMs;
+  } catch {
+    // file may not exist yet — first save triggers the reload
+  }
+  const timer = setInterval(() => {
+    try {
+      const m = statSync(f).mtimeMs;
+      if (m !== lastMtime) {
+        lastMtime = m;
+        try {
+          onChange(loadPolicy(f));
+        } catch {
+          // corrupt intermediate content: keep the previous policy in force
+        }
+      }
+    } catch {
+      // stat failed (file removed): keep the last known policy
+    }
+  }, Math.max(100, intervalMs));
+  return () => clearInterval(timer);
 }
 
 /** Parse a human duration like "30d" | "12h" | "90m" into milliseconds. */
@@ -180,11 +260,20 @@ function findTokenEntry(policy: Policy, token: string): TokenEntry | null {
  * Full evaluation for a (token, host) pair.
  * `isAdminToken` must be true only for the daemon's primary token.
  */
-export function evaluate(policy: Policy, token: string, isAdminToken: boolean, hostname: string): PolicyEvaluation {
+export function evaluate(policy: Policy, token: string, isAdminToken: boolean, hostname: string, pathname = "/"): PolicyEvaluation {
   const host = hostname.toLowerCase();
+  const path = pathname || "/";
   const fp = tokenFingerprint(token);
   if (policy.deny.some((p) => matchDomainPattern(p, host))) {
     return { verdict: "deny", reason: `explicit deny: ${host}`, tokenName: null };
+  }
+  for (const route of policy.routes ?? []) {
+    if (matchDomainPattern(route.pattern, host) && route.paths.some((p) => matchPathPattern(p, path))) {
+      const reason = `route ${route.verdict}: ${route.pattern} [${route.paths.join(", ")}]`;
+      return route.verdict === "allow"
+        ? { verdict: "allow", reason, tokenName: null }
+        : { verdict: "deny", reason, tokenName: null };
+    }
   }
   if (!isAdminToken) {
     const entry = findTokenEntry(policy, token);
@@ -196,6 +285,10 @@ export function evaluate(policy: Policy, token: string, isAdminToken: boolean, h
     }
     if (!entry.domains.some((p) => matchDomainPattern(p, host))) {
       return { verdict: "deny", reason: `outside scope of token "${entry.name}"`, tokenName: entry.name };
+    }
+    if (entry.paths !== undefined && entry.paths !== null && entry.paths.length > 0 &&
+        !entry.paths.some((p) => matchPathPattern(p, path))) {
+      return { verdict: "deny", reason: `path ${path} outside scope of token "${entry.name}"`, tokenName: entry.name };
     }
     return { verdict: "allow", reason: `token scope "${entry.name}"`, tokenName: entry.name };
   }
@@ -213,7 +306,7 @@ export function createScopedToken(
   policy: Policy,
   name: string,
   domains: string[],
-  options: { expiresIn?: string; maxRequests?: number | null; rateLimitPerMin?: number | null } = {},
+  options: { expiresIn?: string; maxRequests?: number | null; rateLimitPerMin?: number | null; paths?: string[] | null } = {},
 ): { policy: Policy; token: string; entry: TokenEntry } {
   const clean = name.trim();
   if (clean === "" || /[^A-Za-z0-9._-]/.test(clean)) {
@@ -226,6 +319,7 @@ export function createScopedToken(
     name: clean,
     tokenHash: "",
     domains: domains.map(String),
+    paths: options.paths ?? null,
     expiresAt: options.expiresIn !== undefined ? new Date(Date.now() + parseDuration(options.expiresIn)).toISOString() : null,
     maxRequests: options.maxRequests ?? null,
     rateLimitPerMin: options.rateLimitPerMin ?? null,
