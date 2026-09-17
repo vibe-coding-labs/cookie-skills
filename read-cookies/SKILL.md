@@ -94,7 +94,8 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 - **策略判定顺序**：显式 deny > token 作用域 > 显式 allow > default；401=未知 token，403=已认证但被拒；
 - **审计**：JSONL、5MB 轮转、0600，绝不记录 Cookie 名/值，URL query 强制剥除；
 - **MCP**：`node src/cli.ts mcp` 提供三个工具（proxy_request/count/check），进程边界即授权，同样走策略与审计；
-- **便携库**：`store.json` AES-256-GCM 加密落盘，密钥优先存登录钥匙串（`security` 一次性授权）；export 需要 `--confirm`。
+- **便携库**：`store.json` AES-256-GCM 加密落盘，密钥优先存登录钥匙串（`security` 一次性授权）；export 需要 `--confirm`；import 支持 `--merge skip|replace` 冲突策略（默认 skip：已有条目不被导入覆盖）与 `--store <name>` 命名多库（`store.<name>.json`，默认库才是 daemon 注入源）。
+- **保活历史与告警**：每次 keepalive 执行写入历史环形缓冲（`keepalive history [--job <n>]`）；失败告警钩子 `keepalive alert url <webhook> | command <argv> | every <n> | clear`，在 ok→fail 转换及每 N 次连续失败时触发（webhook POST / 命令 stdin JSON，尽力而为）。
 
 ## 安全边界（工具侧保证）
 
