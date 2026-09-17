@@ -164,7 +164,48 @@ const server = await startServer({
 const base = `http://127.0.0.1:${server.port}`;
 
 let pass = 0, fail = 0;
-for (const c of CASES) {
+
+/** Run async jobs with a concurrency ceiling; results keep input order. */
+async function mapPool(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+// NOTE: cases run with bounded parallelism. Each case carries its own
+// upstream path; the shared daemon handles concurrent requests (its own
+// concurrency ceiling is far above the pool size). lastCookie is only
+// meaningful for single-flight cases, so injection-validation cases run
+// sequentially below; count-only cases are safe to parallelize.
+const PARALLEL_CASES = CASES.filter((c) => !c.validate || c.validate === validates.countBody);
+const SINGLE_FLIGHT_CASES = CASES.filter((c) => !PARALLEL_CASES.includes(c));
+
+await mapPool(PARALLEL_CASES, 4, async (c) => {
+  if (!c.check) { console.log(`skip: ${c.id} (toolchain not installed)`); return; }
+  const args = c.run(base, TOKEN, upstreamUrl);
+  const result = await new Promise((resolve) => {
+    const child = spawn(args[0], args.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
+    child.on("close", (status) => { clearTimeout(timer); resolve({ status: status ?? 1, stdout, stderr }); });
+  });
+  const out = (result.stdout ?? "") + (result.stderr ?? "");
+  const code = result.status ?? 1;
+  const ok = code === 0 && out.includes('"total"');
+  if (ok) { pass++; console.log(`pass: ${c.id}`); }
+  else { fail++; console.log(`FAIL: ${c.id} exit=${code}`); console.log(out.slice(0, 500)); }
+});
+
+for (const c of SINGLE_FLIGHT_CASES) {
   if (!c.check) { console.log(`skip: ${c.id} (toolchain not installed)`); continue; }
   lastCookie = undefined;
   const args = c.run(base, TOKEN, upstreamUrl);

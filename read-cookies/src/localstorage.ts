@@ -19,6 +19,7 @@
  * values are reserved for daemon-side injection.
  */
 import { createHash } from "node:crypto";
+import { readSsTable } from "./sstable.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
@@ -208,10 +209,16 @@ export function scanLocalStorage(userDataDir: string, origin: string): { keys: L
   let corruptBlocks = 0;
   let filesScanned = 0;
 
+  // Newest write wins ACROSS files: Chromium flushes older writes from the
+  // .log into .sst tables, so a key may live in both. LevelDB sequence
+  // numbers are the authority; tombstones (deletions) suppress older values.
+  const bySeq = new Map<string, { seq: number; entry: LocalStorageKey | null }>();
+
   for (const dir of localStorageDirs(userDataDir)) {
     let files: string[] = [];
     try {
-      files = readdirSync(dir).filter((f) => f.endsWith(".log"));
+      const all = readdirSync(dir);
+      files = all.filter((f) => f.endsWith(".log")).concat(all.filter((f) => f.endsWith(".sst")));
     } catch {
       continue;
     }
@@ -223,11 +230,13 @@ export function scanLocalStorage(userDataDir: string, origin: string): { keys: L
         continue;
       }
       filesScanned += 1;
-      const { records, corruptBlocks: cb } = parseLogRecords(buf);
-      corruptBlocks += cb;
-      // same key may be rewritten: highest sequence number wins
-      const bySeq = new Map<string, { seq: number; entry: LocalStorageKey }>();
-      for (const record of records) {
+      const isSsTable = file.endsWith(".sst");
+      if (!isSsTable) {
+        // Only .log files use the write-batch record framing; feeding an .sst
+        // to the log parser would count every table as corrupt blocks.
+        const { records, corruptBlocks: cb } = parseLogRecords(buf);
+        corruptBlocks += cb;
+        for (const record of records) {
         for (const { userKey, value, seq } of parseWriteBatch(record.data)) {
           const pair = decodeLocalStoragePair(userKey);
           if (pair === null) continue;
@@ -244,9 +253,40 @@ export function scanLocalStorage(userDataDir: string, origin: string): { keys: L
             bySeq.set(pair.key, { seq, entry });
           }
         }
+        }
       }
-      for (const { entry } of bySeq.values()) keys.push(entry);
+      if (isSsTable) {
+        // Flushed table: same internal-key format as the log's write batch,
+        // minus the record framing. Deletions become tombstones so an older
+        // copy of the key in another table cannot resurface.
+        const { entries, errors } = readSsTable(buf);
+        for (const e of entries) {
+          const pair = decodeLocalStoragePair(e.userKey);
+          if (pair === null) continue;
+          const originHost = originHostname(pair.origin);
+          if (originHost !== hostPort) continue;
+          const prev = bySeq.get(pair.key);
+          if (prev !== undefined && e.seq < prev.seq) continue;
+          if (e.type === 0) {
+            bySeq.set(pair.key, { seq: e.seq, entry: null });
+            continue;
+          }
+          bySeq.set(pair.key, {
+            seq: e.seq,
+            entry: {
+              origin: pair.origin,
+              key: pair.key,
+              value: decodeValue(e.value),
+              source: file,
+            },
+          });
+        }
+        if (errors.length > 0) corruptBlocks += errors.length;
+      }
     }
+  }
+  for (const { entry } of bySeq.values()) {
+    if (entry !== null) keys.push(entry);
   }
   return { keys, corruptBlocks, filesScanned };
 }

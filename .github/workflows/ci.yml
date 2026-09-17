@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  gates:
+    # The suite exercises macOS-specific paths (Keychain stubs, binarycookies,
+    # Safari container layout), so the primary gate runs on macOS with the
+    # minimum supported Node version.
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+      - name: Typecheck
+        run: npm run typecheck
+        working-directory: read-cookies
+      - name: Tests
+        run: npm test
+        working-directory: read-cookies
+        env:
+          # keep the CI run hermetic: no user keychain, no real home state
+          READ_COOKIES_HOME: ${{ runner.temp }}/read-cookies-home
+      - name: SDK lint (100 languages, docs present)
+        run: npm run lint:sdk
+        working-directory: read-cookies
+      - name: Docs freshness (gen-docs --check)
+        run: node sdk/gen-docs.mjs --check
+        working-directory: read-cookies
+
+  lint-linux:
+    # Platform-independent corpus checks also run on Linux for cheap feedback.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+      - name: SDK lint
+        run: npm run lint:sdk
+        working-directory: read-cookies
+      - name: Docs freshness
+        run: node sdk/gen-docs.mjs --check
+        working-directory: read-cookies

@@ -55,6 +55,33 @@ const body = try client.count("{\"browser\":\"chrome\"}");
 - 上游 `Set-Cookie` 被剥离（只报数量）；任何接口都不返回 Cookie 名/值；
 - daemon 只监听 127.0.0.1，所有业务接口需要 Bearer token。
 
+## curl 等价示例
+
+任何语言拿到 token 后都可以先用 curl 验证 daemon 行为，再对照调试自己的客户端：
+
+```bash
+BASE=http://127.0.0.1:7666
+TOKEN=$(cat ~/.read-cookies/token)
+
+# 代理请求（Cookie 在 daemon 内注入，响应里没有 Cookie）
+curl -s -X POST $BASE/v1/request   -H "authorization: Bearer $TOKEN"   -H "content-type: application/json"   -d '{"url":"https://api.github.com/user"}'
+
+# 只查数量（不解密、不触发钥匙串）
+curl -s -X POST $BASE/v1/cookies/count   -H "authorization: Bearer $TOKEN"   -H "content-type: application/json"   -d '{"browser":"chrome","domain":"github.com"}'
+```
+
+## 错误码
+
+| 状态码 | 含义 | 常见原因与处理 |
+|---|---|---|
+| 400 | 请求体非法 | JSON 解析失败、缺 `url`、请求头值含 CR/LF（头注入防护） |
+| 401 | 鉴权失败 | token 缺失/错误——对齐 `READ_COOKIES_TOKEN*` 与 daemon 的 token 文件 |
+| 403 | 策略拒绝 / 预算耗尽 | `policy.json` 不允许该域名；作用域 token 超出 `--domains` 范围；`--max-requests` 预算用完（`usage.json`） |
+| 404 | 路由不存在 | 检查方法与路径（只有 /health、/v1/request、/v1/cookies/count、/v1/check、/v1/metrics） |
+| 429 | 限速 | 该 token 的 `--rate-limit`（次/分钟）超了，等窗口滑过 |
+| 502 | 上游失败 | 目标不可达、超时、重定向超限、**https→http 降级被拦截** |
+| 503 | busy | daemon 并发上限（默认 8）已满，稍后重试 |
+
 ## 排错
 
 | 现象 | 处理 |

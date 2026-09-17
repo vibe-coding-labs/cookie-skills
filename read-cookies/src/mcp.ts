@@ -97,6 +97,7 @@ export function toolDefinitions(): McpToolDefinition[] {
 }
 
 export interface McpContext {
+  metrics?: import("./metrics.ts").Metrics;
   policy: Policy;
   audit: AuditLog;
   gather: Parameters<typeof executeProxiedRequest>[1];
@@ -162,6 +163,64 @@ export function dispatchTool(
   }
 }
 
+import { readFileSync } from "node:fs";
+
+/** Resource bodies. Documentation is read from disk; live state is sanitized (hashes, never values). */
+function readResource(uri: string, ctx: McpContext): string | null {
+  switch (uri) {
+    case "read-cookies://docs/security":
+    case "read-cookies://docs/api": {
+      const doc = uri === "read-cookies://docs/security" ? "security.md" : "api.md";
+      try {
+        return readFileSync(new URL(`../docs/${doc}`, import.meta.url), "utf8");
+      } catch {
+        return `# ${doc}\n\nDocumentation file not found in this installation (run from the skill directory).`;
+      }
+    }
+    case "read-cookies://policy": {
+      const policy = ctx.policy;
+      return JSON.stringify({
+        default: policy.default,
+        deny: policy.deny,
+        allow: policy.allow,
+        tokens: policy.tokens.map((t) => ({ name: t.name, domains: t.domains, expiresAt: t.expiresAt ?? null, maxRequests: t.maxRequests ?? null, rateLimitPerMin: t.rateLimitPerMin ?? null })),
+        note: "token digests are intentionally omitted from resource output",
+      }, null, 2);
+    }
+    case "read-cookies://metrics":
+      return JSON.stringify(ctx.metrics?.snapshot() ?? { note: "metrics not wired in this context" }, null, 2);
+    default:
+      return null;
+  }
+}
+
+/** Prompt templates: instructions an agent expands into tool calls. */
+function buildPrompt(name: string, args: Record<string, unknown>): { messages: unknown[] } | null {
+  const arg = (key: string): string => String(args[key] ?? `<${key}>`);
+  if (name === "authenticated-request") {
+    return {
+      messages: [{
+        role: "user",
+        content: { type: "text", text:
+          `Use the cookies_proxy_request tool to ${arg("method") !== "<method>" ? arg("method") + " " : ""}${arg("url")} ` +
+          `with the browser's existing login session. Do not ask me for cookies; the tool injects them server-side. ` +
+          `Report only the response status and body — never attempt to print or export cookie values.` },
+      }],
+    };
+  }
+  if (name === "check-session") {
+    return {
+      messages: [{
+        role: "user",
+        content: { type: "text", text:
+          `Use the cookies_check tool on ${arg("url")} to determine whether the login session is still usable. ` +
+          `Report the tri-state verdict (true/false/null) and which rules passed or failed.` },
+      }],
+    };
+  }
+  return null;
+}
+
 /** Handle one JSON-RPC message; returns the response object, or null for notifications. */
 export async function handleRpcMessage(msg: RpcRequest, ctx: McpContext): Promise<Record<string, unknown> | null> {
   if (typeof msg.method !== "string") {
@@ -176,13 +235,49 @@ export async function handleRpcMessage(msg: RpcRequest, ctx: McpContext): Promis
     case "initialize":
       return respond({
         protocolVersion: PROTOCOL_VERSION,
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, resources: {}, prompts: {} },
         serverInfo: { name: "read-cookies", version: "1.0.0" },
       });
     case "ping":
       return respond({});
     case "tools/list":
       return respond({ tools: toolDefinitions() });
+
+    // ---- resources: local documentation + sanitized live state ----
+    case "resources/list": {
+      return respond({
+        resources: [
+          { uri: "read-cookies://docs/security", name: "Security model", mimeType: "text/markdown", description: "Threat model: enforced invariants and honest limits" },
+          { uri: "read-cookies://docs/api", name: "HTTP API reference", mimeType: "text/markdown", description: "Daemon endpoints, auth, request/response fields" },
+          { uri: "read-cookies://policy", name: "Domain policy", mimeType: "application/json", description: "Current policy.json (allow/deny rules, scoped-token metadata — hashes only, never plaintext)" },
+          { uri: "read-cookies://metrics", name: "Live metrics", mimeType: "application/json", description: "Request counters and latency stats for this daemon process" },
+        ],
+      });
+    }
+    case "resources/read": {
+      const uri = String((msg.params as { uri?: unknown } | undefined)?.uri ?? "");
+      const text = readResource(uri, ctx);
+      if (text === null) return respondError(-32602, `unknown resource: ${uri}`);
+      return respond({ contents: [{ uri, mimeType: uri.endsWith(".md") || uri.includes("docs/") ? "text/markdown" : "application/json", text }] });
+    }
+
+    // ---- prompts: ready-made playbooks agents can expand ----
+    case "prompts/list": {
+      return respond({
+        prompts: [
+          { name: "authenticated-request", description: "Perform an HTTP request that reuses the local browser login state", arguments: [{ name: "url", description: "Target URL", required: true }, { name: "method", description: "HTTP method (default GET)", required: false }] },
+          { name: "check-session", description: "Check whether a site's login session is still usable", arguments: [{ name: "url", description: "URL that only responds when logged in", required: true }] },
+        ],
+      });
+    }
+    case "prompts/get": {
+      const params = (msg.params ?? {}) as { name?: unknown; arguments?: Record<string, unknown> };
+      const name = String(params.name ?? "");
+      const args = params.arguments ?? {};
+      const prompt = buildPrompt(name, args);
+      if (prompt === null) return respondError(-32602, `unknown prompt: ${name}`);
+      return respond(prompt);
+    }
     case "tools/call": {
       const params = msg.params ?? {};
       const name = String(params.name ?? "");
