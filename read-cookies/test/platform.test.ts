@@ -126,6 +126,7 @@ test("session check: tri-state and rule evaluation", () => {
     url: "https://x/", status, statusText: "", headers: {}, setCookieCount: 0,
     contentType: "application/json", body, bodyBase64: null, bytes: body.length,
     cookiesInjected: [], redirectChain: [], truncated: false, elapsedMs: 1,
+    redactedOccurrences: 0,
   });
   // no rules -> null
   assert.equal(evaluateCheck(response(200, "hello"), {}).loggedIn, null);

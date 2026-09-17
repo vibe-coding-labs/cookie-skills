@@ -84,8 +84,9 @@ node src/cli.ts mcp
 node src/cli.ts list
 node src/cli.ts cookies --browser chrome --domain github.com --count
 
-# Explicit value export (only when the user explicitly asks)
-node src/cli.ts cookies --browser chrome --domain github.com --format header
+# Explicit value export (only when the user explicitly asks; values are
+# masked unless --reveal is passed)
+node src/cli.ts cookies --browser chrome --domain github.com --format header --reveal
 ```
 
 ## Security model: cookies never pass through the agent
@@ -97,7 +98,11 @@ Agent ◀──(response only)────   ◀──────────�
 
 - **Domain-scoped injection**: only cookies matching the target URL's domain suffix are sent (host-only cookies don't go to subdomains, secure cookies don't go over http); redirects are re-matched hop by hop, and `authorization` is dropped on cross-origin redirects;
 - **Response stripping**: upstream `Set-Cookie` is discarded (only the count is reported); no endpoint ever returns cookie names or values;
+- **Echo-proof scrubbing (always on)**: every value injected during a request is registered in-process, and the response is scanned for those literal values before it reaches the agent — body (including base64 at all three byte alignments), response header values, redirect `Location`s and the final URL. Hits are replaced with `[REDACTED:cookie-value]` / `[REDACTED:credential]` and counted into the audit log. Pointing the tool at an echo endpoint therefore cannot leak values into the agent's context;
+- **Export masked by default**: the `cookies` command prints `redacted(len=N)` unless the user explicitly passes `--reveal` — which is announced on stderr and written to the audit log;
 - **Local isolation**: the daemon listens on 127.0.0.1 only; its bearer token is auto-generated at `~/.read-cookies/token` (0600).
+
+Full threat model — guarantees and honest limits — in [read-cookies/docs/security.md](read-cookies/docs/security.md).
 
 **Ground rules:**
 
@@ -122,6 +127,7 @@ Agent ◀──(response only)────   ◀──────────�
 |---|---|
 | [read-cookies/SKILL.md](read-cookies/SKILL.md) | Agent-facing skill guide: three usage patterns, subcommands, recommended workflow |
 | [read-cookies/docs/api.md](read-cookies/docs/api.md) | Resident API reference: endpoints, auth, request/response fields, known limits |
+| [read-cookies/docs/security.md](read-cookies/docs/security.md) | Threat model: enforced invariants, honest limits, how to verify |
 | [read-cookies/sdk/SDK_INDEX.md](read-cookies/sdk/SDK_INDEX.md) | Index of the 100-language SDKs with runtime-verified marks |
 | [README.zh-CN.md](README.zh-CN.md) | 简体中文版说明 |
 

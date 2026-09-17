@@ -41,10 +41,11 @@ python3 sdk/python/read_cookies_client.py request --url https://api.github.com/u
 node sdk/node/read-cookies-client.mjs request --url https://api.github.com/user
 ```
 
-### 3. `cookies` — 直接取值（仅在用户明确要求导出值时用）
+### 3. `cookies` — 直接取值（值默认脱敏；仅在用户明确要求时加 `--reveal`）
 
 ```bash
-node src/cli.ts cookies --browser chrome --domain github.com --format header
+node src/cli.ts cookies --browser chrome --domain github.com --format header           # 值显示为 redacted(len=N)
+node src/cli.ts cookies --browser chrome --domain github.com --format header --reveal  # 打印真实值（写审计 + stderr 警告）
 ```
 
 ## 辅助命令（不解密、不触发钥匙串弹窗）
@@ -63,7 +64,7 @@ node src/cli.ts cookies --browser chrome --domain github.com --count # 匹配条
 | `--name <name>` | 精确匹配 Cookie 名，可重复 |
 | `--profile <name>` | 只读指定 profile 目录（如 `Default`） |
 | `--format <type>` | cookies: `json`/`header`/`netscape`；send: `json`/`text` |
-| `--expired` / `--redact` / `--limit <n>` / `--count` | 含过期 / 脱敏 / 限量（默认 1000，按创建时间倒序）/ 只计数 |
+| `--expired` / `--redact` / `--reveal` / `--limit <n>` / `--count` | 含过期 / 脱敏（**值默认就脱敏**）/ 打印真实值（需用户明确要求，写审计）/ 限量（默认 1000，按创建时间倒序）/ 只计数 |
 | send 专用 | `--method`（任意动词含 WebDAV）`--data <体\|@文件>` `--data-binary @文件`（二进制）`--json <体>` `--param "k=v"` `--header "K: V"` `--follow` `--max-redirects` `--timeout <秒>` `--output <文件>` |
 | serve 专用 | `--port <n>`（默认 7666）`--token-file <路径>` `--rotate-token` |
 
@@ -98,7 +99,8 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 ## 安全边界（工具侧保证）
 
 - **域名作用域**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only Cookie 不发给子域，secure Cookie 不发 http），重定向逐跳重新匹配，跨域自动丢弃 `authorization`——github 的 Cookie 不可能被带去别的域名；
-- **响应剥离**：上游的 `Set-Cookie` 被丢弃（只报数量），所有端点都不返回 Cookie 名/值；
+- **响应剥离与回显脱敏**：上游的 `Set-Cookie` 被丢弃（只报数量），所有端点都不返回 Cookie 名/值；本请求注入过的每个 Cookie 值/localStorage 凭证都会登记，响应体（含 base64）、响应头、重定向 Location 与最终 URL 在返回 Agent 前做**无条件**字面值扫描，命中即替换为 `[REDACTED:*]` 并计数进审计——echo 端点/调试页把值回显进响应也读不到；
+- **导出默认脱敏**：`cookies` 命令默认把值显示为 `redacted(len=N)`，`--reveal` 才输出明文，且每次 reveal 写审计日志并向 stderr 告警；
 - **本地隔离**：daemon 只监听 127.0.0.1，除 `/health` 外都要求 Bearer token（自动生成于 `~/.read-cookies/token`，0600）。
 
 ## 实现原理（借鉴 HackBrowserData 的读取链路）
@@ -106,4 +108,4 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 - **Chromium 系**：Cookie 存于 `<profile>/Network/Cookies`（SQLite，先复制到临时目录再读）。`encrypted_value` 用 v10 前缀 AES-128-CBC：密钥 = PBKDF2-HMAC-SHA1(钥匙串 "Safe Storage" 条目, "saltysalt", 1003 轮, 16 字节)，IV 为 16 个 `0x20`；钥匙串条目通过 `security find-generic-password -wa <浏览器名>` 读取。Chrome 130+ 解密后剥离明文前 32 字节 `SHA256(host_key)`。
 - **Firefox**：`Profiles/*/cookies.sqlite` 明文直读。**Safari**：自实现 `Cookies.binarycookies` 二进制解析。
 
-零运行时依赖：只用 Node 内置模块（`node:sqlite`、`node:crypto`、`node:http`/`fetch`）。测试：`npm install && npm test`（36 个用例，含代理链路端到端）。
+零运行时依赖：只用 Node 内置模块（`node:sqlite`、`node:crypto`、`node:http`/`fetch`）。测试：`npm install && npm test`（含代理链路端到端与回显脱敏专项）。威胁模型见 docs/security.md。

@@ -39,6 +39,7 @@ interface CliArgs {
   format: "json" | "header" | "netscape" | "text";
   includeExpired: boolean;
   redact: boolean;
+  reveal: boolean;
   limit: number;
   countOnly: boolean;
   help: boolean;
@@ -85,7 +86,7 @@ Usage:
 
 Commands:
   list      detect installed browsers, profiles and cookie counts
-  cookies   extract cookie values (WARNING: prints secrets — prefer send/serve)
+  cookies   inspect cookies (values masked by default; --reveal prints them)
   send      perform an HTTP request with matching cookies injected here;
             only the response is printed — cookie values never reach you
   serve     run the local cookie-proxy daemon (127.0.0.1) with a JSON API;
@@ -111,7 +112,9 @@ Options (cookies/list):
   --profile <name>       profile directory filter (repeatable)
   --format <type>        cookies: json (default) | header | netscape;  send: json (default) | text
   --expired              include expired cookies
-  --redact               mask values as redacted(len=N)
+  --redact               (default on) mask values as redacted(len=N)
+  --reveal               print real cookie values — ONLY when the user explicitly
+                         asked for them; every reveal is written to the audit log
   --limit <n>            max cookies per profile, newest first (default: 1000)
   --count                counts only; never decrypts, never touches the Keychain
 
@@ -190,6 +193,7 @@ function parseArgs(argv: string[]): CliArgs {
     format: "json",
     includeExpired: false,
     redact: false,
+    reveal: false,
     limit: 1000,
     countOnly: false,
     help: false,
@@ -261,6 +265,9 @@ function parseArgs(argv: string[]): CliArgs {
         break;
       case "--redact":
         args.redact = true;
+        break;
+      case "--reveal":
+        args.reveal = true;
         break;
       case "--limit": {
         const n = Number(next());
@@ -496,6 +503,11 @@ function selectBrowsers(key: string) {
 async function runCookies(args: CliArgs): Promise<CookieGroup[]> {
   const options = extractOptionsFor(args);
   const groups: CookieGroup[] = [];
+  // Lifeline default: value output is MASKED unless the user explicitly passed
+  // --reveal. Every reveal is audited (fingerprints only) and announced on
+  // stderr so it cannot slip into a transcript unnoticed.
+  const revealValues = args.reveal;
+  let revealedCount = 0;
   for (const b of selectBrowsers(args.browser)) {
     const group: CookieGroup = { browser: b.key, profile: "*", cookies: [], errors: [] };
     if (args.countOnly) {
@@ -517,18 +529,31 @@ async function runCookies(args: CliArgs): Promise<CookieGroup[]> {
     }
     if (b.kind === "chromium") {
       const { cookies, errors } = await extractChromiumCookies(b, options);
-      group.cookies = redactValues(cookies, args.redact);
+      revealedCount += cookies.length;
+      group.cookies = redactValues(cookies, !revealValues);
       group.errors = errors;
     } else if (b.kind === "firefox") {
       const { cookies, errors } = extractFirefoxCookies(b, options);
-      group.cookies = redactValues(cookies, args.redact);
+      revealedCount += cookies.length;
+      group.cookies = redactValues(cookies, !revealValues);
       group.errors = errors;
     } else {
       const { cookies, errors } = extractSafariCookies(b, options);
-      group.cookies = redactValues(cookies, args.redact);
+      revealedCount += cookies.length;
+      group.cookies = redactValues(cookies, !revealValues);
       group.errors = errors;
     }
     groups.push(group);
+  }
+  if (revealValues && revealedCount > 0) {
+    new AuditLog().write({
+      event: "cookie-export",
+      detail: `values revealed: ${revealedCount} cookie(s), browser=${args.browser}, domains=${args.domains.join(",") || "*"}, format=${args.format}`,
+    });
+    process.stderr.write(
+      `read-cookies: ${revealedCount} cookie value(s) printed to stdout in PLAINTEXT — ` +
+      `keep them out of logs, transcripts, and tickets.\n`,
+    );
   }
   return groups;
 }
@@ -618,6 +643,9 @@ function formatText(response: ProxyResponse): string {
   }
   if (response.setCookieCount > 0) {
     lines.push(`(set-cookie dropped: ${response.setCookieCount})`);
+  }
+  if (response.redactedOccurrences > 0) {
+    lines.push(`(injected credentials redacted from response: ${response.redactedOccurrences})`);
   }
   lines.push("");
   if (response.body !== null) lines.push(response.body);

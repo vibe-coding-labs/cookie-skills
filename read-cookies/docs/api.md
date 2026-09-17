@@ -61,8 +61,11 @@ node src/cli.ts serve            # 默认 127.0.0.1:7666，后台运行加 nohup
 | `cookiesInjected` | 注入元数据：`[{browser, profile, host, count}]`（只有数量，没有名称/值） |
 | `redirectChain` | 跟随的重定向 `[{status, location}]` |
 | `elapsedMs` / `truncated` | 耗时与是否截断 |
+| `redactedOccurrences` | 本次响应中被脱敏擦除的凭证字面值出现次数（见下） |
 
 **注入作用域（安全属性）**：只有当请求 URL 的 host 后缀匹配 Cookie 的域、且 secure Cookie 不发给 http 时才注入；重定向跨域时 `authorization` 头会被丢弃（与浏览器语义一致）。即使某个浏览器里存了 github.com 的 Cookie，请求别的域名也不会带上。
+
+**回显脱敏（无条件，不可关闭）**：本请求注入过的每个 Cookie 值与 localStorage 凭证都会在进程内登记；响应体（含 base64 的三种字节对齐）、响应头值、重定向 `Location`、最终 `url` 在返回前做字面值扫描，命中替换为 `[REDACTED:cookie-value]` / `[REDACTED:credential]`。因此把工具指向 httpbin 之类的 echo 端点，Agent 拿到的也只会是脱敏后的响应；每次命中计数写入审计（`redactions` 字段）。<8 字节的值不做自由文本扫描（避免误伤），仍受域名作用域保护。详见 [security.md](security.md)。
 
 错误：请求体非法 → 400；目标请求失败（超时、DNS、重定向超限）→ 502 + `{"error": "..."}`；鉴权失败 → 401；**策略拒绝 → 403**。
 

@@ -25,6 +25,8 @@ export interface AuditEvent {
   status?: number;
   cookieCount?: number;
   setCookieCount?: number;
+  /** injected-credential occurrences scrubbed from the response before return */
+  redactions?: number;
   elapsedMs?: number;
   detail?: string;
 }
@@ -119,7 +121,7 @@ export class AuditLog {
 /** Convenience for request-shaped events. */
 export function auditRequest(
   log: AuditLog,
-  data: { tokenFp: string; tokenName?: string | null; url: string; method: string; status: number; cookieCount: number; setCookieCount: number; elapsedMs: number; event?: string },
+  data: { tokenFp: string; tokenName?: string | null; url: string; method: string; status: number; cookieCount: number; setCookieCount: number; elapsedMs: number; redactions?: number; event?: string },
 ): void {
   log.write({
     event: data.event ?? "request",
@@ -130,6 +132,7 @@ export function auditRequest(
     status: data.status,
     cookieCount: data.cookieCount,
     setCookieCount: data.setCookieCount,
+    redactions: data.redactions,
     elapsedMs: data.elapsedMs,
   });
 }

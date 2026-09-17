@@ -83,8 +83,8 @@ node src/cli.ts mcp
 node src/cli.ts list
 node src/cli.ts cookies --browser chrome --domain github.com --count
 
-# 显式导出值（仅在用户明确要求时）
-node src/cli.ts cookies --browser chrome --domain github.com --format header
+# 显式导出值（仅在用户明确要求时；值默认脱敏，--reveal 才输出明文）
+node src/cli.ts cookies --browser chrome --domain github.com --format header --reveal
 ```
 
 ## Cookie 不经过 Agent：安全模型
@@ -96,7 +96,11 @@ Agent ◀──(只有响应)─────────   ◀──────
 
 - **域名作用域注入**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only 不发子域、secure 不发 http）；重定向逐跳重新匹配，跨域丢弃 `authorization`；
 - **响应剥离**：上游 `Set-Cookie` 被丢弃（只报数量），所有端点不返回 Cookie 名/值；
+- **回显脱敏（无条件开启）**：本请求注入过的每个值都在进程内登记，响应返回 Agent 前做字面值扫描——响应体（含 base64 三种字节对齐）、响应头、重定向 Location、最终 URL 全覆盖，命中替换为 `[REDACTED:cookie-value]` / `[REDACTED:credential]` 并计数进审计。把工具指向 echo 端点也读不到值；
+- **导出默认脱敏**：`cookies` 命令默认显示 `redacted(len=N)`，用户显式传 `--reveal` 才输出明文——同时写审计日志并向 stderr 告警；
 - **本地隔离**：daemon 只监听 127.0.0.1，Bearer token 自动生成于 `~/.read-cookies/token`（0600）。
+
+完整威胁模型（保证什么 / 不保证什么）见 [read-cookies/docs/security.md](read-cookies/docs/security.md)。
 
 **使用边界**：
 
@@ -121,6 +125,7 @@ Agent ◀──(只有响应)─────────   ◀──────
 |---|---|
 | [read-cookies/SKILL.md](read-cookies/SKILL.md) | Agent 技能说明：三种用法、子命令、推荐工作流 |
 | [read-cookies/docs/api.md](read-cookies/docs/api.md) | 常驻 API 参考：端点、鉴权、请求/响应字段、已知限制 |
+| [read-cookies/docs/security.md](read-cookies/docs/security.md) | 威胁模型：强制不变量、诚实边界、验证方式 |
 | [read-cookies/sdk/SDK_INDEX.md](read-cookies/sdk/SDK_INDEX.md) | 100 语言 SDK 索引与 runtime-verified 标记 |
 | [README.md](README.md) | English version |
 

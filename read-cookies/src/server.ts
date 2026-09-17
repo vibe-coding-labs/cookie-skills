@@ -222,6 +222,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
             tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET",
             status: result.status, cookieCount: result.cookiesInjected.reduce((n, s) => n + s.count, 0),
             setCookieCount: result.setCookieCount, elapsedMs: result.elapsedMs,
+            redactions: result.redactedOccurrences,
           });
           sendJson(res, 200, result);
           finish(200);
@@ -316,7 +317,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         auditRequest(audit, {
           tokenFp, tokenName: verdict.name, url: body.url, method: "CHECK",
           status: response.status, cookieCount: response.cookiesInjected.reduce((n, s) => n + s.count, 0),
-          setCookieCount: response.setCookieCount, elapsedMs: response.elapsedMs, event: "check",
+          setCookieCount: response.setCookieCount, elapsedMs: response.elapsedMs,
+          redactions: response.redactedOccurrences, event: "check",
         });
         sendJson(res, 200, result);
         finish(200);
