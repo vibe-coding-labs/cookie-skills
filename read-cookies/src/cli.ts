@@ -22,7 +22,7 @@ import { loadPolicy, savePolicy, createScopedToken, rotateScopedToken, removeSco
 import { AuditLog } from "./audit.ts";
 import { evaluateCheck } from "./sessioncheck.ts";
 import { scanLocalStorage } from "./localstorage.ts";
-import { importEntries, loadStore, saveStore, getStoreKey, listStores, storeFilePath, encryptWithPassphrase, decryptWithPassphrase, type StoreEntry, type EncryptedFile } from "./portablestore.ts";
+import { importEntries, loadStore, saveStore, getStoreKey, listStores, storeFilePath, rotateStoreKey, defaultStoreFile, encryptWithPassphrase, decryptWithPassphrase, type StoreEntry, type EncryptedFile } from "./portablestore.ts";
 import { loadConfig, saveConfig, addJob, removeJob, startScheduler, loadHistory, type KeepaliveAlertConfig } from "./keepalive.ts";
 import { installService, uninstallService } from "./launchd.ts";
 import { startMcpServer } from "./mcp.ts";
@@ -86,6 +86,7 @@ interface CliArgs {
   version: boolean;
   mergeMode: "skip" | "replace";
   store: string | null;
+  stores: string[];
 }
 
 const USAGE = `read-cookies — use cookies stored by local browsers on this Mac (for AI agents)
@@ -152,6 +153,8 @@ Options (serve):
   --port <n>             listen port (default: ${DEFAULT_PORT})
   --token-file <path>    bearer token file (default: ${DEFAULT_TOKEN_FILE})
   --rotate-token         generate a fresh token on start
+  --store <name>         (serve: repeatable) merge a named portable store into
+                         the injection pool alongside the default store
   (re-running serve while a daemon is up reports it instead of double-binding)
 
 Options (check):
@@ -194,6 +197,12 @@ Options (audit / keepalive / services):
   keepalive list | history [--job <n>] | keepalive remove --name <name>
   keepalive alert url <webhook> | command <argv> | every <n> | clear
   install-service --service-port <n> | uninstall-service
+
+Options (store):
+  store list                        all stores with entry counts
+  store rotate-key [--store <name>] re-encrypt the store under a fresh 32-byte
+                                    key (Keychain first, 0600 file fallback);
+                                    refuses when READ_COOKIES_STORE_KEY is set
 
 Other:
   --version           print the read-cookies version
@@ -261,6 +270,7 @@ function parseArgs(argv: string[]): CliArgs {
     version: false,
     mergeMode: "skip",
     store: null,
+    stores: [],
     follow: false,
   maxRedirects: 5,
   timeoutSec: 30,
@@ -357,9 +367,12 @@ function parseArgs(argv: string[]): CliArgs {
         args.mergeMode = v;
         break;
       }
-      case "--store":
-        args.store = next();
+      case "--store": {
+        const name = next();
+        args.store = name; // import/export: the single named store
+        args.stores.push(name); // serve: repeatable extra injection sources
         break;
+      }
       case "--limit": {
         const n = Number(next());
         if (!Number.isInteger(n) || n <= 0) {
@@ -514,7 +527,7 @@ function parseArgs(argv: string[]): CliArgs {
       throw new UsageError("missing command (run with --help for the list)");
     }
     const cmd = positional[0] ?? "";
-    const KNOWN = ["list", "cookies", "send", "serve", "check", "status", "stop",
+    const KNOWN = ["list", "cookies", "send", "serve", "check", "status", "stop", "store",
       "policy", "audit", "keys", "export", "import", "keepalive", "install-service", "uninstall-service", "mcp"];
     if (!KNOWN.includes(cmd)) {
       throw new UsageError(`unknown command "${cmd}" (expected: ${KNOWN.join(" | ")})`);
@@ -1146,7 +1159,7 @@ async function runServe(args: CliArgs): Promise<number> {
     return 0;
   }
   const audit = new AuditLog();
-  const server = await startServer({ port: args.port, tokenFile: args.tokenFile, rotateToken: args.rotateToken, policyFile: process.env.READ_COOKIES_POLICY_FILE, audit });
+  const server = await startServer({ port: args.port, tokenFile: args.tokenFile, rotateToken: args.rotateToken, policyFile: process.env.READ_COOKIES_POLICY_FILE, audit, stores: args.stores });
   writePid(server.port);
   const stopScheduler = startScheduler(join(dirname(PID_FILE), "keepalive.json"), {
     onResult: (job, result) => {
@@ -1170,6 +1183,29 @@ async function runServe(args: CliArgs): Promise<number> {
     process.once("SIGINT", shutdown);
     process.once("SIGTERM", shutdown);
   });
+}
+
+function runStore(args: CliArgs): number {
+  const op = positionalArg(1);
+  if (op === "list") {
+    const stores = listStores().map((st) => {
+      try {
+        return { name: st.name, file: st.file, entries: loadStore(st.file).length };
+      } catch (err) {
+        return { name: st.name, file: st.file, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    process.stdout.write(JSON.stringify(stores, null, 2) + "\n");
+    return 0;
+  }
+  if (op === "rotate-key") {
+    const file = args.store !== null && args.store !== "" && args.store !== "default" ? storeFilePath(args.store) : undefined;
+    const result = rotateStoreKey({ file });
+    new AuditLog().write({ event: "store_key_rotation", detail: `entries=${result.entries} keySource=${result.keySource} store=${args.store ?? "default"}` });
+    process.stdout.write(JSON.stringify({ rotated: true, entries: result.entries, keySource: result.keySource, note: "store re-encrypted with a fresh 32-byte key" }) + "\n");
+    return 0;
+  }
+  throw new UsageError("store list | store rotate-key [--store <name>]");
 }
 
 function policySummary(policy: ReturnType<typeof loadPolicy>): string {
@@ -1228,6 +1264,7 @@ async function main(): Promise<number> {
     if (args.command === "status") return runStatus();
     if (args.command === "stop") return runStop();
     if (args.command === "policy") return runPolicy(args);
+    if (args.command === "store") return runStore(args);
     if (args.command === "audit") return runAudit(args);
     if (args.command === "keys") return runKeys(args);
     if (args.command === "export") return await runExport(args);
