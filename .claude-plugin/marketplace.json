@@ -1,0 +1,29 @@
+{
+  "name": "cookie-skills",
+  "owner": {
+    "name": "vibe-coding-labs"
+  },
+  "metadata": {
+    "description": "Browser login sessions as AI-agent superpowers — cookies never pass through the agent."
+  },
+  "plugins": [
+    {
+      "name": "read-cookies",
+      "source": "./",
+      "displayName": "Read Cookies",
+      "description": "Let AI agents reuse local browser login sessions over HTTP — cookies are decrypted and injected inside the local tool process; the agent only gets the response. Zero runtime deps, 13 browsers, SDKs for 100 languages, MCP server.",
+      "keywords": [
+        "cookies",
+        "browser",
+        "agent-skills",
+        "http",
+        "mcp",
+        "session",
+        "credentials"
+      ],
+      "license": "Apache-2.0",
+      "category": "productivity",
+      "skills": ["./read-cookies"]
+    }
+  ]
+}

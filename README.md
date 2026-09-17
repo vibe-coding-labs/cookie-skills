@@ -2,7 +2,7 @@
 
 # cookie-skills
 
-**面向 AI Agent 的浏览器登录态复用技能 —— Cookie 只在本地工具进程内解密注入，永不经过 Agent**
+**Browser login sessions as AI-agent superpowers — cookies are decrypted and injected inside the local tool process, and never pass through the agent**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 ![Node](https://img.shields.io/badge/Node-%E2%89%A5%2022.18-339933.svg)
@@ -10,114 +10,142 @@
 ![SDK](https://img.shields.io/badge/SDK-100%20languages-orange.svg)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 
+**English** · [简体中文](README.zh-CN.md)
+
 </div>
 
-让 Agent 用这台 Mac 上各浏览器**已保存的登录态**直接发 HTTP 请求：Cookie 只在工具进程内解密并按域名作用域注入，**Agent 只拿到响应**——默认接触不到任何 Cookie 名/值，也不落日志、不经手明文。仅当用户明确要求时，才保留显式导出 Cookie 值的能力。
+Let your AI agents reuse the **saved login sessions** of the browsers on this Mac to make HTTP requests: cookies are decrypted inside the tool process and injected with per-request domain scoping — **the agent only gets the response**. By default it never sees any cookie name or value, and nothing lands in logs or leaves the process. Explicitly exporting cookie values remains available, but only when the user asks for it.
 
-> **EN**: Give AI agents the power to reuse your local browser login sessions over HTTP. Cookies are decrypted and injected inside the local tool process only — the agent just gets the response, never the cookies.
+## Install
 
-## 目录
+**Claude Code (plugin marketplace):**
 
-- [特性一览](#特性一览)
-- [快速上手](#快速上手)
-- [Cookie 不经过 Agent：安全模型](#cookie-不经过-agent安全模型)
-- [凭证治理（平台能力）](#凭证治理平台能力)
-- [文档导航](#文档导航)
-- [实现原理](#实现原理)
-- [开发](#开发)
+```
+/plugin marketplace add vibe-coding-labs/cookie-skills
+/plugin install read-cookies@cookie-skills
+```
+
+or from your terminal:
+
+```bash
+claude plugin marketplace add vibe-coding-labs/cookie-skills
+claude plugin install read-cookies@cookie-skills
+```
+
+The `read-cookies` skill is then available in Claude Code (namespaced `/read-cookies:read-cookies`), pointing the agent at the local CLI — no copy-pasting docs.
+
+**Manual (any agent):** clone this repo and call the zero-dependency CLI directly — nothing to install beyond Node ≥ 22.18:
+
+```bash
+git clone https://github.com/vibe-coding-labs/cookie-skills.git
+cd cookie-skills/read-cookies
+node src/cli.ts send --url https://api.github.com/user
+```
+
+## Table of contents
+
+- [Feature overview](#feature-overview)
+- [Quick start](#quick-start)
+- [Security model: cookies never pass through the agent](#security-model-cookies-never-pass-through-the-agent)
+- [Credential governance (platform features)](#credential-governance-platform-features)
+- [Documentation](#documentation)
+- [How it works](#how-it-works)
+- [Development](#development)
 - [License](#license)
 
-## 特性一览
+## Feature overview
 
 | | |
 |---|---|
-| **浏览器覆盖** | Chromium 系 11 种（Chrome / Chrome Beta / Edge / Brave / Chromium / Arc / Opera / OperaGX / Vivaldi / Yandex / CocCoc，钥匙串解密）+ Firefox（明文）+ Safari（binarycookies 解析），共 13 种 |
-| **零运行时依赖** | 仅用 Node ≥ 22.18 内置能力（`node:sqlite` / `node:crypto` / `node:http`），`node src/cli.ts` 直接运行，无需 `npm install` |
-| **100 语言 SDK** | `sdk/` 下 59 种原生 HTTP + 41 种 curl 兜底，全部只用各语言标准库，零依赖接入常驻 API；其中 8 种已在本机对真实 daemon 实测 |
-| **两种形态** | `send` 一次性代理请求；`serve` 常驻本地 HTTP API（任意语言经 HTTP 调用），另有 MCP server 供 MCP 原生 Agent 免写代码 |
-| **凭证治理平台** | 域名策略、作用域 token、审计日志、会话检查、localStorage 凭证注入、加密便携凭证库、会话保活 |
-| **本地隔离** | daemon 只监听 127.0.0.1，访问凭证（Bearer token）落盘 `~/.read-cookies/token`（0600） |
+| **Browser coverage** | 11 Chromium-based browsers (Chrome / Chrome Beta / Edge / Brave / Chromium / Arc / Opera / OperaGX / Vivaldi / Yandex / CocCoc, keychain decryption) + Firefox (plaintext) + Safari (`binarycookies` parsing) — 13 in total |
+| **Zero runtime dependencies** | Node ≥ 22.18 built-ins only (`node:sqlite` / `node:crypto` / `node:http`); `node src/cli.ts` runs as-is, no `npm install` |
+| **SDKs for 100 languages** | `sdk/` ships 59 native-HTTP + 41 curl-fallback clients, all standard-library only, for talking to the resident API; 8 of them verified against a real daemon on this machine |
+| **Two form factors** | `send` for one-shot proxied requests; `serve` for a resident local HTTP API callable from any language, plus an MCP server so MCP-native agents need zero code |
+| **Credential governance** | Domain policies, scoped tokens, audit log, session check, localStorage credential injection, encrypted portable credential store, session keepalive |
+| **Local isolation** | The daemon listens on 127.0.0.1 only; its bearer token is generated at `~/.read-cookies/token` (0600) |
 
-## 快速上手
+## Quick start
 
 ```bash
 cd read-cookies
 
-# 方式一：一次性代理 —— Agent 传 URL，Cookie 在工具内注入，只返回响应
+# Option 1: one-shot proxy — agent passes a URL, cookies are injected in-process,
+# only the response comes back
 node src/cli.ts send --url https://api.github.com/user
 
-# 方式二：常驻本地 API —— 任意语言通过 HTTP 调用（100 语言 SDK 在 sdk/）
+# Option 2: resident local API — call it from any language (SDKs in sdk/)
 node src/cli.ts serve &
 python3 sdk/python/read_cookies_client.py request --url https://api.github.com/user
 
-# 方式三：MCP 原生 Agent —— 免写代码，直接暴露三个工具
+# Option 3: MCP-native agents — three tools, no glue code
 node src/cli.ts mcp
 
-# 辅助：探测 / 计数（不解密、不触发钥匙串）
+# Helpers: probe / count (no decryption, no keychain prompt)
 node src/cli.ts list
 node src/cli.ts cookies --browser chrome --domain github.com --count
 
-# 显式导出值（仅在用户明确要求时）
+# Explicit value export (only when the user explicitly asks)
 node src/cli.ts cookies --browser chrome --domain github.com --format header
 ```
 
-## Cookie 不经过 Agent：安全模型
+## Security model: cookies never pass through the agent
 
 ```
-Agent ──(URL/方法/请求体)──▶ read-cookies ──(注入 Cookie)──▶ 目标网站
-Agent ◀──(只有响应)─────────   ◀──────────────────────┘
+Agent ──(URL/method/body)──▶ read-cookies ──(cookies injected)──▶ Target site
+Agent ◀──(response only)────   ◀─────────────────────────────┘
 ```
 
-- **域名作用域注入**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only 不发子域、secure 不发 http）；重定向逐跳重新匹配，跨域丢弃 `authorization`；
-- **响应剥离**：上游 `Set-Cookie` 被丢弃（只报数量），所有端点不返回 Cookie 名/值；
-- **本地隔离**：daemon 只监听 127.0.0.1，Bearer token 自动生成于 `~/.read-cookies/token`（0600）。
+- **Domain-scoped injection**: only cookies matching the target URL's domain suffix are sent (host-only cookies don't go to subdomains, secure cookies don't go over http); redirects are re-matched hop by hop, and `authorization` is dropped on cross-origin redirects;
+- **Response stripping**: upstream `Set-Cookie` is discarded (only the count is reported); no endpoint ever returns cookie names or values;
+- **Local isolation**: the daemon listens on 127.0.0.1 only; its bearer token is auto-generated at `~/.read-cookies/token` (0600).
 
-**使用边界**：
+**Ground rules:**
 
-- Cookie 等同登录凭据：只在你拥有/获得明确授权的机器上使用，遵守当地法律；显式导出值时不要写入日志或对外传输（提供 `--redact` 脱敏模式）。
-- Chromium Cookie 的解密密钥存于 macOS 钥匙串，首次读取会弹系统授权框，需用户本人确认；拒绝则只输出元数据。
-- Safari 数据受 macOS TCC 保护，需给宿主终端授予「完全磁盘访问权限」。
+- Cookies are login credentials: only use this on machines you own or have explicit authorization to use, and comply with local laws. If you explicitly export values, never write them into logs or transmit them externally (a `--redact` mode is provided).
+- Chromium cookie decryption keys live in the macOS keychain; the first read triggers a system authorization prompt that the user must confirm — declining yields metadata only.
+- Safari data is protected by macOS TCC; grant "Full Disk Access" to the hosting terminal.
 
-## 凭证治理（平台能力）
+## Credential governance (platform features)
 
-- **域名策略**：`policy` 子命令管理 deny/allow 与**作用域 token**（sha256 入库、明文只显示一次）——不同 Agent 可拿不同域名权限
-- **审计日志**：JSONL 落盘（token 指纹、域名、注入数），query 强制剥除，5MB 轮转，`audit show/clear`
-- **会话检查**：`check` / `POST /v1/check` 三态判定登录态，响应体强制脱敏
-- **localStorage 凭证**：`keys` 列出 key 名（无值），`send --auth-key` 把 localStorage token 注入为 Bearer（同样不出进程）
-- **便携凭证库**：`export/import`（AES-256-GCM + scrypt，export 需 `--confirm`），导入后成为 daemon 注入源
-- **保活调度**：`keepalive` 周期性保活会话，失败指数退避，结果进审计
-- **MCP server**：`node src/cli.ts mcp` —— `proxy_request / count / check` 三个工具，MCP 原生 Agent 免写代码
-- **生命周期**：`status/stop`（pid 文件）、`install-service`（LaunchAgent 开机常驻）
+- **Domain policy**: the `policy` subcommand manages deny/allow rules and **scoped tokens** (sha256-hashed at rest, plaintext shown once) — different agents can hold different domain permissions
+- **Audit log**: JSONL on disk (token fingerprint, domain, injection count), query strings force-stripped, 5 MB rotation, `audit show/clear`
+- **Session check**: `check` / `POST /v1/check` gives a three-state login verdict with response bodies force-redacted
+- **localStorage credentials**: `keys` lists key names (no values), `send --auth-key` injects a localStorage token as a Bearer header (likewise never leaves the process)
+- **Portable credential store**: `export/import` (AES-256-GCM + scrypt; export requires `--confirm`); imported stores become daemon injection sources
+- **Keepalive**: `keepalive` refreshes sessions on a schedule with exponential backoff on failure; results go to the audit log
+- **MCP server**: `node src/cli.ts mcp` — the `proxy_request / count / check` tools, so MCP-native agents need zero code
+- **Lifecycle**: `status/stop` (pid file), `install-service` (LaunchAgent, survives reboots)
 
-## 文档导航
+## Documentation
 
-| 文档 | 内容 |
+| Document | Contents |
 |---|---|
-| [read-cookies/SKILL.md](read-cookies/SKILL.md) | Agent 技能说明：三种用法、子命令、推荐工作流 |
-| [read-cookies/docs/api.md](read-cookies/docs/api.md) | 常驻 API 参考：端点、鉴权、请求/响应字段、已知限制 |
-| [read-cookies/sdk/SDK_INDEX.md](read-cookies/sdk/SDK_INDEX.md) | 100 语言 SDK 索引与 runtime-verified 标记 |
+| [read-cookies/SKILL.md](read-cookies/SKILL.md) | Agent-facing skill guide: three usage patterns, subcommands, recommended workflow |
+| [read-cookies/docs/api.md](read-cookies/docs/api.md) | Resident API reference: endpoints, auth, request/response fields, known limits |
+| [read-cookies/sdk/SDK_INDEX.md](read-cookies/sdk/SDK_INDEX.md) | Index of the 100-language SDKs with runtime-verified marks |
+| [README.zh-CN.md](README.zh-CN.md) | 简体中文版说明 |
 
-## 实现原理
+## How it works
 
-借鉴 [HackBrowserData](https://github.com/moonD4rk/HackBrowserData) 的读取链路：
+Reading paths borrowed from [HackBrowserData](https://github.com/moonD4rk/HackBrowserData):
 
-| 浏览器 | 存储位置 | 加密 | 读取方式 |
+| Browser | Storage | Encryption | How it's read |
 |---|---|---|---|
-| Chromium 系 | `<profile>/Network/Cookies`（SQLite） | v10 = AES-128-CBC | 钥匙串 "Safe Storage" → PBKDF2-HMAC-SHA1(saltysalt, 1003, 16B) → AES-CBC（IV=16×0x20）；Chrome 130+ 剥离明文前 32 字节 `SHA256(host)` |
-| Firefox | `Profiles/*/cookies.sqlite` | 无 | 直接读 `moz_cookies` |
-| Safari | `Cookies.binarycookies` | 无 | 自实现二进制解析 |
+| Chromium family | `<profile>/Network/Cookies` (SQLite) | v10 = AES-128-CBC | Keychain "Safe Storage" → PBKDF2-HMAC-SHA1(saltysalt, 1003, 16B) → AES-CBC (IV = 16×0x20); Chrome 130+ strips a leading 32-byte `SHA256(host)` from the plaintext |
+| Firefox | `Profiles/*/cookies.sqlite` | none | Reads `moz_cookies` directly |
+| Safari | `Cookies.binarycookies` | none | Hand-rolled binary parser |
 
-浏览器运行时数据库被锁：先复制 DB + WAL/SHM 到临时目录再查询；`node:sqlite` 的时间戳列（>2^53）以 bigint 读取后在 bigint 空间做纪元换算。
+Browser databases are locked while running, so the DB + WAL/SHM files are copied to a temp directory before querying; `node:sqlite` returns timestamp columns (>2^53) as bigint, and epoch conversion is done in bigint space.
 
-## 开发
+## Development
 
 ```bash
 cd read-cookies
-npm install        # 仅安装 typescript/@types/node（开发依赖）
+npm install        # dev dependencies only: typescript/@types/node
 npm run typecheck  # tsc --noEmit
 npm test           # node --test
-npm run lint:sdk   # 校验 100 语言 SDK 清点/标记一致性
-npm run verify:sdk # 对装有工具链的语言做真实 daemon 实测
+npm run lint:sdk   # validate 100-language SDK inventory/marking consistency
+npm run verify:sdk # live-verify SDKs against a real daemon where a toolchain exists
 ```
 
 ## License
