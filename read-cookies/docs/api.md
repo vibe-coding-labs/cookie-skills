@@ -47,6 +47,8 @@ node src/cli.ts serve            # 默认 127.0.0.1:7666，后台运行加 nohup
 | `includeExpired` | boolean | `false` | 是否注入已过期 Cookie |
 | `followRedirects` | boolean | `false` | 跟随 3xx；每一跳按新域名重新匹配注入 |
 | `scrubSecrets` | boolean | `true` | 回显脱敏开关（**调用方决定**）：`false` 返回字节级原样响应（审计记 `scrub=off`）；域名作用域注入不受影响 |
+| `detectSecretPatterns` | boolean | `false` | 形态检测（**调用方决定**）：额外扫描工具未注入但响应中出现的凭证形态（当前：紧凑 JWT/JWS 三段 base64url），命中替换 `[REDACTED:jwt-like]`；形态匹配可能误伤，默认关 |
+| `retries` | number | `0` | 传输层失败重试次数（仅 GET/HEAD/OPTIONS，0–5；HTTP 错误状态码**从不**重试） |
 | `maxRedirects` | number | `5` | 重定向上限 |
 | `timeoutMs` | number | `30000` | 单次请求超时 |
 
@@ -68,7 +70,9 @@ node src/cli.ts serve            # 默认 127.0.0.1:7666，后台运行加 nohup
 
 **回显脱敏（默认开启，调用方可按请求关闭）**：本请求注入过的每个 Cookie 值与 localStorage 凭证都会在进程内登记；响应体（含 base64 的三种字节对齐）、响应头值、重定向 `Location`、最终 `url` 默认在返回前做字面值扫描，命中替换为 `[REDACTED:cookie-value]` / `[REDACTED:credential]`。默认把工具指向 httpbin 之类的 echo 端点，Agent 拿到的是脱敏后的响应；若流程确实需要原样字节（如目标合法回显），传 `scrubSecrets:false` 即可拿到未修改响应——该决定会写进审计（`scrub=off`），域名作用域注入不受影响。每次命中计数写入审计（`redactions` 字段）。<8 字节的值不做自由文本扫描（避免误伤），仍受域名作用域保护。详见 [security.md](security.md)。
 
-错误：请求体非法 → 400；目标请求失败（超时、DNS、重定向超限）→ 502 + `{"error": "..."}`；鉴权失败 → 401；**策略拒绝 → 403**。
+错误：请求体非法 → 400；目标请求失败（超时、DNS、重定向超限）→ 502 + `{"error": "..."}`；鉴权失败 → 401；**策略拒绝 / token 预算耗尽 → 403**；**超过 token 限速 → 429**；**超过并发上限 → 503 busy**。另：请求头值含 CR/LF/NUL → 400（头注入防护）；https→http 重定向降级被无条件拦截（502，凭证绝不走明文）。
+
+`GET /health`（免鉴权）返回 `{ok, service, version, uptimeSec, requestsServed, inFlight}`——无敏感信息，可用于监控。
 
 ### 域名策略与 Token 作用域
 

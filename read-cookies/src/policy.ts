@@ -18,7 +18,7 @@
  * Missing file == { default: "allow", no patterns, no scoped tokens }.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -31,6 +31,14 @@ export interface TokenEntry {
   tokenHash: string;
   /** site patterns this token may use; empty list = token may use nothing */
   domains: string[];
+  /** ISO timestamp after which the token is denied (optional) */
+  expiresAt?: string | null;
+  /** total authorized-request budget over the token's lifetime (optional) */
+  maxRequests?: number | null;
+  /** sliding-window rate limit, authorized requests per minute (optional, enforced in-process) */
+  rateLimitPerMin?: number | null;
+  /** ISO timestamp of the last rotation (informational) */
+  rotatedAt?: string | null;
 }
 
 export interface Policy {
@@ -78,6 +86,10 @@ export function normalizePolicy(raw: unknown): Policy {
       name: String(t.name),
       tokenHash: String(t.tokenHash),
       domains: (t.domains ?? []).map(String),
+      expiresAt: t.expiresAt ?? null,
+      maxRequests: t.maxRequests ?? null,
+      rateLimitPerMin: t.rateLimitPerMin ?? null,
+      rotatedAt: t.rotatedAt ?? null,
     })),
   };
 }
@@ -85,8 +97,63 @@ export function normalizePolicy(raw: unknown): Policy {
 export function savePolicy(policy: Policy, file?: string): void {
   const f = policyFile(file);
   mkdirSync(dirname(f), { recursive: true, mode: 0o700 });
-  writeFileSync(f, JSON.stringify(policy, null, 2) + "\n", { mode: 0o600 });
-  chmodSync(f, 0o600);
+  // Atomic write (tmp + rename): a crash or concurrent reader must never see a
+  // half-written policy — that file is the whole authorization state.
+  const tmp = `${f}.tmp`;
+  writeFileSync(tmp, JSON.stringify(policy, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, f);
+}
+
+/** Structural problems in a policy file; empty list means valid. */
+export function validatePolicy(raw: unknown): string[] {
+  const errors: string[] = [];
+  const r = (raw ?? {}) as Partial<Policy>;
+  if (r.default !== undefined && r.default !== "allow" && r.default !== "deny") {
+    errors.push(`default must be "allow" or "deny", got ${JSON.stringify(r.default)}`);
+  }
+  const seenHashes = new Map<string, string>();
+  const seenNames = new Set<string>();
+  for (const [i, t] of (r.tokens ?? []).entries()) {
+    if (typeof t.name !== "string" || t.name === "") errors.push(`tokens[${i}]: name must be a non-empty string`);
+    else if (/[^A-Za-z0-9._-]/.test(t.name)) errors.push(`tokens[${i}]: name "${t.name}" contains invalid characters`);
+    else if (seenNames.has(t.name)) errors.push(`tokens[${i}]: duplicate token name "${t.name}"`);
+    else seenNames.add(t.name);
+    if (typeof t.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(t.tokenHash)) {
+      errors.push(`tokens[${i}]: tokenHash must be 64 lowercase hex chars (sha256), got ${JSON.stringify(t.tokenHash)}`);
+    } else if (seenHashes.has(t.tokenHash)) {
+      errors.push(`tokens[${i}]: tokenHash duplicates token "${seenHashes.get(t.tokenHash)}"`);
+    } else {
+      seenHashes.set(t.tokenHash, String(t.name));
+    }
+    if (!Array.isArray(t.domains)) errors.push(`tokens[${i}]: domains must be an array of patterns`);
+    for (const e of (t.expiresAt !== undefined && t.expiresAt !== null ? [t.expiresAt] : [])) {
+      if (Number.isNaN(Date.parse(String(e)))) errors.push(`tokens[${i}]: expiresAt "${e}" is not a valid ISO date`);
+    }
+    for (const key of ["maxRequests", "rateLimitPerMin"] as const) {
+      const v = t[key];
+      if (v !== undefined && v !== null && (typeof v !== "number" || !Number.isInteger(v) || v <= 0)) {
+        errors.push(`tokens[${i}]: ${key} must be a positive integer or null`);
+      }
+    }
+  }
+  for (const key of ["deny", "allow"] as const) {
+    for (const p of (r[key] ?? [])) {
+      if (typeof p !== "string" || p.trim() === "") errors.push(`${key}: pattern must be a non-empty string`);
+    }
+  }
+  return errors;
+}
+
+/** Parse a human duration like "30d" | "12h" | "90m" into milliseconds. */
+export function parseDuration(input: string): number {
+  const m = /^(\d+)([smhd])$/.exec(input.trim());
+  if (m === null) {
+    throw new Error(`invalid duration "${input}" (expected forms like 90m, 12h, 30d)`);
+  }
+  const n = Number(m[1]);
+  const unitMs = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2] as "s" | "m" | "h" | "d"];
+  return n * unitMs;
 }
 
 /** Site-level pattern match: "example.com" and "*.example.com" cover subdomains. */
@@ -124,6 +191,9 @@ export function evaluate(policy: Policy, token: string, isAdminToken: boolean, h
     if (entry === null) {
       return { verdict: "deny", reason: `unknown token (fp ${fp})`, tokenName: null };
     }
+    if (entry.expiresAt !== undefined && entry.expiresAt !== null && Date.now() >= Date.parse(entry.expiresAt)) {
+      return { verdict: "deny", reason: `token "${entry.name}" expired at ${entry.expiresAt}`, tokenName: entry.name };
+    }
     if (!entry.domains.some((p) => matchDomainPattern(p, host))) {
       return { verdict: "deny", reason: `outside scope of token "${entry.name}"`, tokenName: entry.name };
     }
@@ -139,7 +209,12 @@ export function evaluate(policy: Policy, token: string, isAdminToken: boolean, h
 }
 
 /** Create a scoped token: returns the plaintext once (caller shows it), stores only the hash. */
-export function createScopedToken(policy: Policy, name: string, domains: string[]): { policy: Policy; token: string } {
+export function createScopedToken(
+  policy: Policy,
+  name: string,
+  domains: string[],
+  options: { expiresIn?: string; maxRequests?: number | null; rateLimitPerMin?: number | null } = {},
+): { policy: Policy; token: string; entry: TokenEntry } {
   const clean = name.trim();
   if (clean === "" || /[^A-Za-z0-9._-]/.test(clean)) {
     throw new Error(`invalid token name "${name}" (allowed: A-Za-z0-9._-)`);
@@ -147,10 +222,113 @@ export function createScopedToken(policy: Policy, name: string, domains: string[
   if (policy.tokens.some((t) => t.name === clean)) {
     throw new Error(`token name "${clean}" already exists`);
   }
-  const token = `rct_${randomBytes(24).toString("base64url")}`;
-  const next: Policy = {
-    ...policy,
-    tokens: [...policy.tokens, { name: clean, tokenHash: hashToken(token), domains: domains.map(String) }],
+  const entry: TokenEntry = {
+    name: clean,
+    tokenHash: "",
+    domains: domains.map(String),
+    expiresAt: options.expiresIn !== undefined ? new Date(Date.now() + parseDuration(options.expiresIn)).toISOString() : null,
+    maxRequests: options.maxRequests ?? null,
+    rateLimitPerMin: options.rateLimitPerMin ?? null,
+    rotatedAt: null,
   };
-  return { policy: next, token };
+  const token = `rct_${randomBytes(24).toString("base64url")}`;
+  entry.tokenHash = hashToken(token);
+  const next: Policy = { ...policy, tokens: [...policy.tokens, entry] };
+  return { policy: next, token, entry };
+}
+
+/**
+ * Rotate a token: new plaintext, same identity, scope and limits preserved.
+ * The old hash is immediately gone from the policy — holders of the old
+ * plaintext are cut off at the next evaluation.
+ */
+export function rotateScopedToken(policy: Policy, name: string): { policy: Policy; token: string } {
+  const idx = policy.tokens.findIndex((t) => t.name === name);
+  if (idx === -1) {
+    throw new Error(`unknown token name "${name}"`);
+  }
+  const token = `rct_${randomBytes(24).toString("base64url")}`;
+  const nextTokens = [...policy.tokens];
+  const prev = nextTokens[idx];
+  if (prev === undefined) {
+    throw new Error(`unknown token name "${name}"`);
+  }
+  nextTokens[idx] = {
+    name: prev.name,
+    tokenHash: hashToken(token),
+    domains: prev.domains,
+    expiresAt: prev.expiresAt ?? null,
+    maxRequests: prev.maxRequests ?? null,
+    rateLimitPerMin: prev.rateLimitPerMin ?? null,
+    rotatedAt: new Date().toISOString(),
+  };
+  return { policy: { ...policy, tokens: nextTokens }, token };
+}
+
+export function removeScopedToken(policy: Policy, name: string): Policy {
+  const next = policy.tokens.filter((t) => t.name !== name);
+  if (next.length === policy.tokens.length) {
+    throw new Error(`unknown token name "${name}"`);
+  }
+  return { ...policy, tokens: next };
+}
+
+// ---- request-budget accounting (persisted separately from the policy) ----
+
+export interface UsageEntry {
+  /** total authorized requests charged to the token */
+  count: number;
+  updatedAt: string;
+}
+
+export interface UsageFile {
+  version: 1;
+  /** keyed by token hash — the plaintext/hashed form never leaves the machine */
+  tokens: Record<string, UsageEntry>;
+}
+
+const DEFAULT_USAGE_FILE = join(
+  process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"),
+  "usage.json",
+);
+
+export function usageFile(explicit?: string): string {
+  return explicit ?? process.env.READ_COOKIES_USAGE_FILE ?? DEFAULT_USAGE_FILE;
+}
+
+export function loadUsage(file?: string): UsageFile {
+  const f = usageFile(file);
+  if (!existsSync(f)) return { version: 1, tokens: {} };
+  try {
+    const raw = JSON.parse(readFileSync(f, "utf8")) as Partial<UsageFile>;
+    return { version: 1, tokens: raw.tokens ?? {} };
+  } catch {
+    return { version: 1, tokens: {} };
+  }
+}
+
+/** Persist atomically, like the policy — same corruption argument applies. */
+export function saveUsage(usage: UsageFile, file?: string): void {
+  const f = usageFile(file);
+  mkdirSync(dirname(f), { recursive: true, mode: 0o700 });
+  const tmp = `${f}.tmp`;
+  writeFileSync(tmp, JSON.stringify(usage, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, f);
+}
+
+/**
+ * Charge one authorized request to a token and report the new state.
+ * Returns allowed=false WITHOUT charging when the token's total budget
+ * (`maxRequests`) is exhausted. Tokens without a budget always pass.
+ */
+export function chargeUsage(tokenHash: string, maxRequests: number | null | undefined, file?: string): { allowed: boolean; count: number } {
+  const usage = loadUsage(file);
+  const current = usage.tokens[tokenHash]?.count ?? 0;
+  if (typeof maxRequests === "number" && maxRequests > 0 && current >= maxRequests) {
+    return { allowed: false, count: current };
+  }
+  usage.tokens[tokenHash] = { count: current + 1, updatedAt: new Date().toISOString() };
+  saveUsage(usage, file);
+  return { allowed: true, count: current + 1 };
 }

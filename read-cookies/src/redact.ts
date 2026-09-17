@@ -32,6 +32,16 @@ export const MIN_SECRET_LEN = 8;
 export const BASE64_MARKER = Buffer.from("REDACTED", "utf8").toString("base64").replace(/=+$/, "");
 
 /**
+ * Shape-based secret detection (opt-in via `detectSecretPatterns`). Each entry
+ * is a pattern that is essentially never legitimate plaintext in a response:
+ *  - jwt: compact JWS — three base64url segments (header starts with "eyJ",
+ *    i.e. `{"` in base64), each long enough to rule out dot-separated ids.
+ */
+export const SECRET_PATTERNS: { re: RegExp; marker: string }[] = [
+  { re: /\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g, marker: "[REDACTED:jwt-like]" },
+];
+
+/**
  * The three alignment-dependent encodings a value can have inside a base64
  * stream. The first/last character of an alignment variant mixes bits with
  * the surrounding bytes, so those edge characters are trimmed — the remaining
@@ -99,6 +109,25 @@ export class SecretScrubber {
           out = parts.join(BASE64_MARKER);
         }
       }
+    }
+    return { text: out, hits };
+  }
+
+  /**
+   * Shape-based pass for secrets the tool never injected but the response may
+   * still contain (a site returning the session's JWT in its body, an API
+   * echoing the Bearer credential). Caller-controlled via
+   * `detectSecretPatterns` — off by default because shape matching can
+   * (rarely) hit values that are not credentials.
+   */
+  scrubPatterns(text: string): ScrubResult {
+    let hits = 0;
+    let out = text;
+    for (const { re, marker } of SECRET_PATTERNS) {
+      out = out.replace(re, () => {
+        hits += 1;
+        return marker;
+      });
     }
     return { text: out, hits };
   }

@@ -69,6 +69,18 @@ export interface ProxyRequestSpec {
    * applies regardless.
    */
   scrubSecrets?: boolean;
+  /**
+   * Also scrub credential-SHAPED values the tool never injected (currently:
+   * compact-JWS/JWT). Off by default — shape matching can rarely hit values
+   * that are not credentials; the caller decides.
+   */
+  detectSecretPatterns?: boolean;
+  /**
+   * Retry count for network-level failures on idempotent methods
+   * (GET/HEAD/OPTIONS). Default 0 — no behavior change unless requested.
+   * HTTP error statuses are never retried; only transport errors.
+   */
+  retries?: number;
 }
 
 export interface CookieSourceMeta {
@@ -216,6 +228,27 @@ function isTextual(contentType: string | null): boolean {
   return TEXTUAL_CONTENT.test(contentType);
 }
 
+const CHARSET_RE = /charset\s*=\s*"?([\w-]+)"?/i;
+
+/**
+ * Decode a textual body honoring the declared charset (e.g. gbk, shift_jis),
+ * falling back to utf-8 for missing or unknown labels. Replacement characters
+ * (fatal:false) are preferred over throwing — a decodable-but-imperfect body
+ * beats a failed request.
+ */
+export function decodeBody(bytes: Uint8Array, contentType: string | null): string {
+  const match = contentType !== null ? CHARSET_RE.exec(contentType) : null;
+  const label = match?.[1];
+  if (label !== undefined) {
+    try {
+      return new TextDecoder(label.toLowerCase(), { fatal: false }).decode(bytes);
+    } catch {
+      // unknown encoding label — fall through to utf-8
+    }
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+
 /**
  * Response headers must describe the DECODED body we hand to the caller:
  * undici's fetch transparently decompresses gzip/br/deflate but keeps the
@@ -247,6 +280,7 @@ export function headersForHop(spec: ProxyRequestSpec, hopUrl: URL, prevUrl: URL 
     if (lower === "cookie" || lower === "cookie2") return; // cookies are ours
     if (lower === "host" || lower === "content-length") return; // derived by fetch
     if (lower === "authorization" && prevUrl !== null && hopUrl.origin !== prevUrl.origin) return; // browser semantics: credentials stop at trust boundary
+    validateHeaderValue(name, value);
     out.push([name, value]);
   };
   for (const [name, value] of Object.entries(spec.headers ?? {})) push(name, value);
@@ -257,6 +291,21 @@ export function headersForHop(spec: ProxyRequestSpec, hopUrl: URL, prevUrl: URL 
     push(String(pair[0]), String(pair[1]));
   }
   return out;
+}
+
+/**
+ * Header values travel inside the daemon process and out to the wire; a CR/LF
+ * in a value would smuggle extra headers or a whole second request (request
+ * splitting). undici happens to reject these too, but the tool must fail with
+ * a precise error before any byte is sent.
+ */
+export function validateHeaderValue(name: string, value: string): void {
+  if (/[\r\n\u0000]/.test(value) || /[\r\n\u0000]/.test(name)) {
+    throw new Error(`invalid characters in header "${name}": CR/LF/NUL are not allowed (header injection?)`);
+  }
+  if (name.trim() === "") {
+    throw new Error("header name must not be empty");
+  }
 }
 
 /** Normalize `params` to ordered pairs and append to the URL's query string. */
@@ -293,6 +342,25 @@ export function methodForRedirect(status: number, method: string): { method: str
     return { method: "GET", keepBody: false };
   }
   return { method, keepBody: method !== "GET" && method !== "HEAD" };
+}
+
+/**
+ * A redirect from an https URL to an http URL would replay the injected
+ * credentials (and possibly the agent's authorization header) in cleartext.
+ * Browsers block this; so does the proxy — unconditionally, with a precise
+ * error the agent can act on.
+ */
+export function isProtocolDowngrade(prev: URL, next: URL): boolean {
+  return prev.protocol === "https:" && next.protocol === "http:";
+}
+
+/** String-typed convenience wrapper; malformed URLs count as no-downgrade. */
+export function isProtocolDowngradeSafe(prevUrl: string, nextUrl: string): boolean {
+  try {
+    return isProtocolDowngrade(new URL(prevUrl), new URL(nextUrl));
+  } catch {
+    return false;
+  }
 }
 
 const SENSITIVE_KEY = /(pass(word)?|secret|token|authorization|api[-_]?key|session|jwt|credential|private[-_]?key)/i;
@@ -377,16 +445,40 @@ export async function executeProxiedRequest(
       }
     }
 
-    const response = await fetch(currentUrl, {
-      method: currentMethod,
-      headers: hopHeaders,
-      body: currentMethod === "GET" || currentMethod === "HEAD" || currentBody === undefined ? undefined : currentBody,
-      redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const fetchWithRetries = async (): Promise<Response> => {
+      const maxAttempts = 1 + Math.max(0, Math.min(5, spec.retries ?? 0));
+      const idempotent = currentMethod === "GET" || currentMethod === "HEAD" || currentMethod === "OPTIONS";
+      let lastError: unknown;
+      for (let attempt = 0; attempt < (idempotent ? maxAttempts : 1); attempt++) {
+        if (attempt > 0) {
+          await new Promise((r) => setTimeout(r, 200 * attempt));
+        }
+        try {
+          return await fetch(currentUrl, {
+            method: currentMethod,
+            headers: hopHeaders,
+            body: currentMethod === "GET" || currentMethod === "HEAD" || currentBody === undefined ? undefined : currentBody,
+            redirect: "manual",
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+        } catch (err) {
+          lastError = err;
+          // AbortSignal.timeout fires as TimeoutError too — transport-level
+          // failures are what retries are for; HTTP error statuses never retry.
+        }
+      }
+      throw lastError;
+    };
+    const response = await fetchWithRetries();
 
     const isRedirect = response.status >= 300 && response.status < 400;
     const location = response.headers.get("location");
+    if (isRedirect && location !== null) {
+      const next = new URL(location, currentUrl);
+      if (isProtocolDowngrade(currentUrl, next)) {
+        throw new Error(`insecure redirect blocked: ${currentUrl.protocol}//${currentUrl.host} -> ${next.protocol}//${next.host} would replay credentials over cleartext http`);
+      }
+    }
     if (!spec.followRedirects || !isRedirect || location === null) {
       const { record, setCookieCount } = scrubResponseHeaders(response.headers);
       const contentType = response.headers.get("content-type");
@@ -421,7 +513,7 @@ export async function executeProxiedRequest(
       const textual = isTextual(contentType);
       const truncated = raw.length > MAX_INLINE_BINARY;
       const inline = truncated ? raw.subarray(0, MAX_INLINE_BINARY) : raw;
-      let bodyText = textual ? inline.toString("utf8") : null;
+      let bodyText = textual ? decodeBody(inline, contentType) : null;
       if (bodyText !== null && (spec.redactResponse === true || options.redactAll === true)) {
         bodyText = redactSensitiveValues(bodyText, contentType);
       }
@@ -461,6 +553,21 @@ export async function executeProxiedRequest(
         const scrubbedUrl = scrubber.scrubText(currentUrl.toString());
         responseUrl = scrubbedUrl.text;
         redactedOccurrences += scrubbedUrl.hits;
+        if (spec.detectSecretPatterns === true) {
+          // Shape-based pass for credentials the tool never injected (JWTs the
+          // site returns, echoed bearer tokens). Caller opted in; the exact
+          // injected-value pass above remains the primary mechanism.
+          if (bodyText !== null) {
+            const patternHits = scrubber.scrubPatterns(bodyText);
+            bodyText = patternHits.text;
+            redactedOccurrences += patternHits.hits;
+          }
+          for (const [name, value] of Object.entries(safeHeaders)) {
+            const patternHits = scrubber.scrubPatterns(value);
+            safeHeaders[name] = patternHits.text;
+            redactedOccurrences += patternHits.hits;
+          }
+        }
       }
       return {
         url: responseUrl,

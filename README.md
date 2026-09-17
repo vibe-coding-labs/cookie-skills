@@ -112,8 +112,8 @@ Full threat model — guarantees, honest limits, and the caller-controlled scrub
 
 ## Credential governance (platform features)
 
-- **Domain policy**: the `policy` subcommand manages deny/allow rules and **scoped tokens** (sha256-hashed at rest, plaintext shown once) — different agents can hold different domain permissions
-- **Audit log**: JSONL on disk (token fingerprint, domain, injection count), query strings force-stripped, 5 MB rotation, `audit show/clear`
+- **Domain policy**: the `policy` subcommand manages deny/allow rules and **scoped tokens** (sha256-hashed at rest, plaintext shown once) with expiry (`--expires-in`), request budgets (`--max-requests`), rate limits (`--rate-limit`), instant rotation (`policy token rotate`) and `policy validate` — different agents can hold different domain permissions
+- **Tamper-evident audit log**: JSONL on disk (token fingerprint, domain, counts, redactions, request id), query strings force-stripped, 5 MB rotation; a sha256 hash chain over every record with `audit verify` pinpointing edits; filtered queries by event/host/token/time
 - **Session check**: `check` / `POST /v1/check` gives a three-state login verdict with response bodies force-redacted
 - **localStorage credentials**: `keys` lists key names (no values), `send --auth-key` injects a localStorage token as a Bearer header (likewise never leaves the process)
 - **Portable credential store**: `export/import` (AES-256-GCM + scrypt; export requires `--confirm`); imported stores become daemon injection sources

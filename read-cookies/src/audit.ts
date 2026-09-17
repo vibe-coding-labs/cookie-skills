@@ -6,8 +6,15 @@
  *   - host + path are logged, query is stripped;
  *   - rotation: when the file exceeds auditMaxBytes it is renamed to .1
  *     (previous .1 is overwritten) — bounded disk usage, no silent growth.
+ *
+ * Tamper evidence: every hashed record carries `prev` (the previous hashed
+ * record's `hash`) and `hash` = sha256(prev + "\n" + canonical record JSON).
+ * `verify()` walks the whole history (rotated + current) and pinpoints the
+ * first modified/deleted-out-of-chain record. Records written by older
+ * versions (no hash) are reported as `legacy` and tolerated as genesis.
  */
-import { appendFileSync, existsSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 export interface AuditEvent {
@@ -29,6 +36,12 @@ export interface AuditEvent {
   redactions?: number;
   elapsedMs?: number;
   detail?: string;
+  /** correlation id stamped by the daemon for the in-flight request */
+  reqId?: string;
+  /** hash of the previous hashed record (tamper-evidence chain) */
+  prev?: string;
+  /** sha256(prev + "\n" + record JSON without prev/hash) */
+  hash?: string;
 }
 
 export interface AuditOptions {
@@ -37,6 +50,29 @@ export interface AuditOptions {
   maxBytes?: number;
   /** disabled in tests or when the user opts out via policy */
   enabled?: boolean;
+}
+
+export interface AuditFilter {
+  event?: string;
+  /** exact hostname match (as stored, query-free) */
+  host?: string;
+  /** exact scoped-token name match */
+  tokenName?: string;
+  /** only records at or after this ISO timestamp */
+  since?: string;
+  /** return at most this many records (most recent last) */
+  limit?: number;
+}
+
+export interface ChainVerdict {
+  ok: boolean;
+  /** total records walked (including legacy ones) */
+  checked: number;
+  /** records without a hash (written by older versions) */
+  legacy: number;
+  /** when ok=false: line number (1-based) of the first broken link */
+  firstBrokenLine?: number;
+  reason?: string;
 }
 
 export const DEFAULT_AUDIT_FILE = join(
@@ -55,6 +91,23 @@ export function sanitizeUrl(url: string): { host?: string; path?: string } {
   }
 }
 
+/** The exact bytes hashed for a record: prev + "\n" + record JSON without prev/hash. */
+function recordDigest(prev: string, record: Record<string, unknown>): string {
+  const canonical = { ...record };
+  delete canonical.prev;
+  delete canonical.hash;
+  return createHash("sha256").update(`${prev}\n${JSON.stringify(canonical)}`, "utf8").digest("hex");
+}
+
+/** Parse one JSONL line; corrupt lines become marker records, never thrown. */
+function parseLine(line: string): AuditEvent {
+  try {
+    return JSON.parse(line) as AuditEvent;
+  } catch {
+    return { ts: "", event: "corrupt", detail: line.slice(0, 80) };
+  }
+}
+
 export class AuditLog {
   private readonly file: string;
   private readonly maxBytes: number;
@@ -64,6 +117,51 @@ export class AuditLog {
     this.file = options.file ?? DEFAULT_AUDIT_FILE;
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
     this.enabled = options.enabled ?? process.env.READ_COOKIES_DISABLE_AUDIT !== "1";
+  }
+
+  /** All lines across rotated + current files, oldest first. */
+  private allLines(): string[] {
+    const rotated = `${this.file}.1`;
+    const lines: string[] = [];
+    for (const f of [rotated, this.file]) {
+      if (existsSync(f)) {
+        lines.push(...readFileSync(f, "utf8").split("\n").filter((l) => l.trim() !== ""));
+      }
+    }
+    return lines;
+  }
+
+  /**
+   * Hash of the last hashed record on disk (current file first, then the
+   * rotated one). Reads only the tail of each file; a partial trailing line
+   * parses as "corrupt" and is skipped by the hash filter. Empty string means
+   * "no chain yet — this record starts one".
+   */
+  private lastHashFromDisk(): string {
+    const files = [this.file, `${this.file}.1`];
+    for (const f of files) {
+      try {
+        if (!existsSync(f)) continue;
+        const size = statSync(f).size;
+        if (size === 0) continue;
+        const len = Math.min(size, 8192);
+        const buf = Buffer.alloc(len);
+        const fd = openSync(f, "r");
+        try {
+          readSync(fd, buf, 0, len, size - len);
+        } finally {
+          closeSync(fd);
+        }
+        const lines = buf.toString("utf8").split("\n").filter((l) => l.trim() !== "");
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const parsed = parseLine(lines[i] ?? "");
+          if (typeof parsed.hash === "string" && parsed.hash !== "") return parsed.hash;
+        }
+      } catch {
+        // unreadable tail — treat as no chain; auditing never breaks the caller
+      }
+    }
+    return "";
   }
 
   write(event: AuditEvent): void {
@@ -78,7 +176,7 @@ export class AuditLog {
       // Privacy invariant enforced here (defense in depth): callers may pass a
       // raw `url`, but only host + path (query stripped) may reach the disk.
       for (const [k, v] of Object.entries(event)) {
-        if (k === "ts" || k === "event" || k === "url" || v === undefined) continue;
+        if (k === "ts" || k === "event" || k === "url" || k === "prev" || k === "hash" || v === undefined) continue;
         (record as unknown as Record<string, unknown>)[k] = v;
       }
       if (event.url !== undefined) {
@@ -86,29 +184,75 @@ export class AuditLog {
         record.host = host;
         record.path = path;
       }
+      // Seed from the chain tail on EVERY write: several processes (daemon,
+      // one-shot CLI runs) may append to the same log, and a cached head would
+      // fork the chain on the first interleaved write.
+      const prev = this.lastHashFromDisk();
+      (record as unknown as Record<string, unknown>).prev = prev;
+      const hash = recordDigest(prev, record as unknown as Record<string, unknown>);
+      (record as unknown as Record<string, unknown>).hash = hash;
       appendFileSync(this.file, JSON.stringify(record) + "\n", { mode: 0o600 });
     } catch {
       // auditing must never break the operation it audits
     }
   }
 
+  /** Filtered view of the history, oldest first. */
+  query(filter: AuditFilter = {}): AuditEvent[] {
+    const sinceMs = filter.since !== undefined ? Date.parse(filter.since) : NaN;
+    let events = this.allLines().map(parseLine);
+    if (filter.event !== undefined) events = events.filter((e) => e.event === filter.event);
+    if (filter.host !== undefined) events = events.filter((e) => e.host === filter.host);
+    if (filter.tokenName !== undefined) events = events.filter((e) => e.tokenName === filter.tokenName);
+    if (!Number.isNaN(sinceMs)) events = events.filter((e) => e.ts !== undefined && Date.parse(e.ts) >= sinceMs);
+    return typeof filter.limit === "number" ? events.slice(-filter.limit) : events;
+  }
+
   read(limit = 100): AuditEvent[] {
-    // Read rotated + current so the audit view covers full history.
-    const rotated = `${this.file}.1`;
-    const lines: string[] = [];
-    for (const f of [rotated, this.file]) {
-      if (existsSync(f)) {
-        lines.push(...readFileSync(f, "utf8").split("\n").filter((l) => l.trim() !== ""));
+    return this.allLines().slice(-limit).map(parseLine);
+  }
+
+  /**
+   * Walk the full hash chain (oldest → newest) and report the first link that
+   * does not verify — i.e. any record modified, or removed without rewriting
+   * everything after it. Legacy (hash-less) records are tolerated as genesis:
+   * the chain simply starts at the first hashed record.
+   */
+  verify(): ChainVerdict {
+    const lines = this.allLines();
+    let expectedPrev: string | null = null;
+    let checked = 0;
+    let legacy = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const parsed = parseLine(lines[i] ?? "");
+      checked += 1;
+      if (typeof parsed.hash !== "string" || parsed.hash === "") {
+        if (parsed.event !== "corrupt") legacy += 1;
+        continue; // legacy or corrupt: nothing to verify against
       }
+      const startsNewSegment = (parsed.prev ?? "") === "";
+      if (!startsNewSegment && expectedPrev !== null && parsed.prev !== expectedPrev) {
+        return {
+          ok: false,
+          checked,
+          legacy,
+          firstBrokenLine: i + 1,
+          reason: `record ${i + 1}: prev=${parsed.prev || "(none)"} but expected ${expectedPrev} — records were modified, inserted, or removed`,
+        };
+      }
+      const actual = recordDigest(parsed.prev ?? "", parsed as unknown as Record<string, unknown>);
+      if (actual !== parsed.hash) {
+        return {
+          ok: false,
+          checked,
+          legacy,
+          firstBrokenLine: i + 1,
+          reason: `record ${i + 1}: content hash mismatch — the record was modified after being written`,
+        };
+      }
+      expectedPrev = parsed.hash;
     }
-    const tail = lines.slice(-limit);
-    return tail.map((l) => {
-      try {
-        return JSON.parse(l) as AuditEvent;
-      } catch {
-        return { ts: "", event: "corrupt", detail: l.slice(0, 80) };
-      }
-    });
+    return { ok: true, checked, legacy };
   }
 
   clear(): void {
@@ -121,7 +265,7 @@ export class AuditLog {
 /** Convenience for request-shaped events. */
 export function auditRequest(
   log: AuditLog,
-  data: { tokenFp: string; tokenName?: string | null; url: string; method: string; status: number; cookieCount: number; setCookieCount: number; elapsedMs: number; redactions?: number; detail?: string; event?: string },
+  data: { tokenFp: string; tokenName?: string | null; url: string; method: string; status: number; cookieCount: number; setCookieCount: number; elapsedMs: number; redactions?: number; detail?: string; event?: string; reqId?: string },
 ): void {
   log.write({
     event: data.event ?? "request",
@@ -134,6 +278,7 @@ export function auditRequest(
     setCookieCount: data.setCookieCount,
     redactions: data.redactions,
     detail: data.detail,
+    reqId: data.reqId,
     elapsedMs: data.elapsedMs,
   });
 }

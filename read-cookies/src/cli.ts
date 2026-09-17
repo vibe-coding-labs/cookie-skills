@@ -18,7 +18,7 @@ import { firefoxProfileDbPaths, countFirefoxCookies, extractFirefoxCookies } fro
 import { safariCookiePath, countSafariCookies, extractSafariCookies } from "./safari.ts";
 import { executeProxiedRequest, browserCookieGatherer, type ProxyRequestSpec, type ProxyResponse } from "./httpproxy.ts";
 import { startServer, countCookies, DEFAULT_PORT, DEFAULT_TOKEN_FILE } from "./server.ts";
-import { loadPolicy, savePolicy, createScopedToken, tokenFingerprint } from "./policy.ts";
+import { loadPolicy, savePolicy, createScopedToken, rotateScopedToken, removeScopedToken, validatePolicy, parseDuration, tokenFingerprint } from "./policy.ts";
 import { AuditLog } from "./audit.ts";
 import { evaluateCheck } from "./sessioncheck.ts";
 import { scanLocalStorage } from "./localstorage.ts";
@@ -55,6 +55,7 @@ interface CliArgs {
   timeoutSec: number;
   output: string | null;
   scrub: boolean;
+  retries: number;
   port: number;
   tokenFile: string;
   rotateToken: boolean;
@@ -75,6 +76,14 @@ interface CliArgs {
   servicePort: number;
   jobUrl: string | null;
   jobBrowser: string;
+  expiresIn: string | null;
+  maxRequests: number | null;
+  rateLimitPerMin: number | null;
+  auditEvent: string | null;
+  auditHost: string | null;
+  auditTokenName: string | null;
+  since: string | null;
+  version: boolean;
 }
 
 const USAGE = `read-cookies — use cookies stored by local browsers on this Mac (for AI agents)
@@ -96,7 +105,7 @@ Commands:
   status    show daemon/policy/store/keepalive state
   stop      stop a running daemon
   policy    domain allow/deny + scoped API tokens (policy show/token add ...)
-  audit     show|clear the audit log (token fp, host, counts — no values)
+  audit     show|verify|clear the audit log (tamper-evident hash chain)
   keys      list localStorage credential key names for an origin (no values)
   export    write cookies to a portable file (--passphrase to encrypt)
   import    import a portable export into the encrypted local store
@@ -134,6 +143,8 @@ Options (send):
   --no-scrub             return the byte-faithful response: skip the default
                          scrubbing of injected credentials echoed back by the
                          target (the opt-out is written to the audit log)
+  --retries <n>          retry network-level failures for GET/HEAD/OPTIONS
+                         (default 0; HTTP error statuses are never retried)
 
 Options (serve):
   --port <n>             listen port (default: ${DEFAULT_PORT})
@@ -163,14 +174,22 @@ Options (policy):
   policy show
   policy set-default <allow|deny>
   policy allow|deny|remove <domain>
-  policy token add <name> --domains a.com,b.com   (prints the token once)
-  policy token list | policy token remove <name>
+  policy validate
+  policy token add <name> --domains a.com,b.com [--expires-in 30d]
+        [--max-requests 1000] [--rate-limit 30]   (prints the token once)
+  policy token list | policy token rotate <name> | policy token remove <name>
 
 Options (audit / keepalive / services):
-  audit show [--limit <n>] | audit clear
+  audit show [--limit <n>] [--event <name>] [--audit-host <host>]
+        [--token-name <name>] [--since <ISO | 24h>]
+  audit verify        walk the tamper-evidence hash chain; exit 1 on tampering
+  audit clear
   keepalive add --url <u> --name <n> --interval <min> [--indicator <text>]
-  keepalive list | keepalive remove --name <n>
+  keepalive list | keepalive remove --name <name>
   install-service --service-port <n> | uninstall-service
+
+Other:
+  --version           print the read-cookies version
 
 Notes:
   * send/serve are the recommended interface: cookies stay inside this tool.
@@ -225,12 +244,21 @@ function parseArgs(argv: string[]): CliArgs {
     servicePort: DEFAULT_PORT,
     jobUrl: null,
     jobBrowser: "all",
-    follow: false,
-    maxRedirects: 5,
-    timeoutSec: 30,
-    output: null,
-    scrub: true,
-    port: DEFAULT_PORT,
+    expiresIn: null,
+    maxRequests: null,
+    rateLimitPerMin: null,
+    auditEvent: null,
+    auditHost: null,
+    auditTokenName: null,
+    since: null,
+    version: false,
+  follow: false,
+  maxRedirects: 5,
+  timeoutSec: 30,
+  output: null,
+  scrub: true,
+  retries: 0,
+  port: DEFAULT_PORT,
     tokenFile: DEFAULT_TOKEN_FILE,
     rotateToken: false,
   };
@@ -276,6 +304,43 @@ function parseArgs(argv: string[]): CliArgs {
         break;
       case "--no-scrub":
         args.scrub = false;
+        break;
+      case "--retries": {
+        const n = Number(next());
+        if (!Number.isInteger(n) || n < 0 || n > 5) throw new UsageError("--retries expects an integer 0..5");
+        args.retries = n;
+        break;
+      }
+      case "--expires-in":
+        args.expiresIn = next();
+        break;
+      case "--max-requests": {
+        const n = Number(next());
+        if (!Number.isInteger(n) || n <= 0) throw new UsageError("--max-requests expects a positive integer");
+        args.maxRequests = n;
+        break;
+      }
+      case "--rate-limit": {
+        const n = Number(next());
+        if (!Number.isInteger(n) || n <= 0) throw new UsageError("--rate-limit expects a positive integer (requests per minute)");
+        args.rateLimitPerMin = n;
+        break;
+      }
+      case "--event":
+        args.auditEvent = next();
+        break;
+      case "--audit-host":
+        args.auditHost = next();
+        break;
+      case "--token-name":
+        args.auditTokenName = next();
+        break;
+      case "--since":
+        args.since = next();
+        break;
+      case "--version":
+      case "-v":
+        args.version = true;
         break;
       case "--limit": {
         const n = Number(next());
@@ -425,7 +490,7 @@ function parseArgs(argv: string[]): CliArgs {
         positional.push(arg);
     }
   }
-  if (args.help) return args;
+  if (args.help || args.version) return args;
   if (args.command === "") {
     if (positional.length === 0) {
       throw new UsageError("missing command (run with --help for the list)");
@@ -634,6 +699,7 @@ function specFor(args: CliArgs): ProxyRequestSpec {
     auth,
     redactResponse: args.redact,
     scrubSecrets: args.scrub,
+    retries: args.retries,
     browser: args.browser,
     profiles: args.profiles,
     includeExpired: args.includeExpired,
@@ -756,25 +822,41 @@ function runPolicy(args: CliArgs): number {
       const d = positionalArg(2);
       return mutate((p2) => ({ ...p2, allow: p2.allow.filter((x) => x !== d), deny: p2.deny.filter((x) => x !== d) }));
     }
+    case "validate": {
+      const errors = validatePolicy(policy);
+      out({ valid: errors.length === 0, errors });
+      return errors.length === 0 ? 0 : 1;
+    }
     case "token": {
       const op = positionalArg(2);
       if (op === "add") {
         const name = positionalArg(3);
         if (args.domainsScope.length === 0) throw new UsageError("policy token add requires --domains a.com,b.com");
-        const { policy: next, token } = createScopedToken(loadPolicy(process.env.READ_COOKIES_POLICY_FILE), name, args.domainsScope);
+        const { policy: next, token, entry } = createScopedToken(loadPolicy(process.env.READ_COOKIES_POLICY_FILE), name, args.domainsScope, {
+          expiresIn: args.expiresIn ?? undefined,
+          maxRequests: args.maxRequests,
+          rateLimitPerMin: args.rateLimitPerMin,
+        });
         savePolicy(next, process.env.READ_COOKIES_POLICY_FILE);
-        out({ name, domains: args.domainsScope, token, note: "shown once; stored only as sha256" });
+        out({ name, domains: args.domainsScope, token, entry, note: "token shown once; stored only as sha256" });
         return 0;
       }
       if (op === "list") { out(policy.tokens); return 0; }
+      if (op === "rotate") {
+        const name = positionalArg(3);
+        const { policy: next, token } = rotateScopedToken(loadPolicy(process.env.READ_COOKIES_POLICY_FILE), name);
+        savePolicy(next, process.env.READ_COOKIES_POLICY_FILE);
+        out({ name, token, note: "rotated: new token shown once; the previous token is revoked immediately" });
+        return 0;
+      }
       if (op === "remove") {
         const name = positionalArg(3);
-        return mutate((p2) => ({ ...p2, tokens: p2.tokens.filter((t) => t.name !== name) }));
+        return mutate((p2) => removeScopedToken(p2, name));
       }
-      throw new UsageError("policy token add|list|remove");
+      throw new UsageError("policy token add|list|rotate|remove");
     }
     default:
-      throw new UsageError("policy show|set-default|allow|deny|remove|token");
+      throw new UsageError("policy show|set-default|allow|deny|remove|validate|token");
   }
 }
 
@@ -796,12 +878,28 @@ function positionalArg(index: number): string {
 
 function runAudit(args: CliArgs): number {
   const log = new AuditLog();
-  if (positionalArg(1) === "clear") {
+  const sub = positionalArg(1);
+  if (sub === "clear") {
     log.clear();
     process.stdout.write("audit log cleared\n");
     return 0;
   }
-  const events = log.read(args.limit);
+  if (sub === "verify") {
+    const verdict = log.verify();
+    process.stdout.write(JSON.stringify(verdict, null, 2) + "\n");
+    return verdict.ok ? 0 : 1;
+  }
+  // default (and explicit "show"): filtered view
+  const since = args.since !== null
+    ? (/^\d+[smhd]$/.test(args.since) ? new Date(Date.now() - parseDuration(args.since)).toISOString() : args.since)
+    : undefined;
+  const events = log.query({
+    event: args.auditEvent ?? undefined,
+    host: args.auditHost ?? undefined,
+    tokenName: args.auditTokenName ?? undefined,
+    since,
+    limit: args.limit,
+  });
   process.stdout.write(JSON.stringify(events, null, 2) + "\n");
   return 0;
 }
@@ -936,9 +1034,15 @@ function runKeepalive(args: CliArgs): number {
 function runStatus(): number {
   const pid = readPid();
   process.stdout.write(JSON.stringify({
-    daemon: pid === null ? "not running" : { pid: pid.pid, port: pid.port, startedAt: pid.startedAt },
+    daemon: pid === null ? "not running" : {
+      pid: pid.pid,
+      port: pid.port,
+      startedAt: pid.startedAt,
+      uptimeSec: Math.floor((Date.now() - Date.parse(pid.startedAt)) / 1000),
+    },
     policy: localPolicy(),
     policyFile: process.env.READ_COOKIES_POLICY_FILE ?? "~/.read-cookies/policy.json (defaults: allow-all)",
+    auditChain: new AuditLog().verify(),
     portableStoreEntries: loadStore().length,
     keepaliveJobs: loadConfig().jobs.length,
   }, null, 2) + "\n");
@@ -1004,6 +1108,7 @@ async function runServe(args: CliArgs): Promise<number> {
   return await new Promise<number>((resolve) => {
     const shutdown = (): void => {
       stopScheduler();
+      audit.write({ event: "shutdown", detail: `uptimeSec=${server.stats().uptimeSec} requestsServed=${server.stats().requestsServed}` });
       try { rmSyncSafe(PID_FILE); } catch { /* gone */ }
       void server.close().then(() => resolve(0));
     };
@@ -1035,6 +1140,14 @@ async function main(): Promise<number> {
       return 2;
     }
     throw err;
+  }
+  if (args.version) {
+    const { fileURLToPath } = await import("node:url");
+    const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+    let version = "unknown";
+    try { version = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string }).version ?? version; } catch { /* dev checkout */ }
+    process.stdout.write(`read-cookies ${version}\n`);
+    return 0;
   }
   if (args.help || args.command === "") {
     process.stdout.write(USAGE);

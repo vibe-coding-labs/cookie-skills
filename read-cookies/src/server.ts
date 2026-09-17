@@ -28,7 +28,7 @@ import { findBrowser, BROWSERS } from "./browsers.ts";
 import { countChromiumCookiesMatching } from "./chromium.ts";
 import { extractFirefoxCookies } from "./firefox.ts";
 import { extractSafariCookies } from "./safari.ts";
-import { loadPolicy, evaluate, tokenFingerprint, hashToken, type Policy } from "./policy.ts";
+import { loadPolicy, evaluate, tokenFingerprint, hashToken, chargeUsage, type Policy } from "./policy.ts";
 import { AuditLog, auditRequest } from "./audit.ts";
 import { evaluateCheck, type CheckRules, type CheckResult } from "./sessioncheck.ts";
 
@@ -52,6 +52,8 @@ export interface ServerOptions {
   disableAudit?: boolean;
   /** force response-body redaction for every proxied request */
   redactAllResponses?: boolean;
+  /** ceiling for concurrent proxied requests; excess gets 503 (default 8) */
+  maxConcurrent?: number;
   /** injectable cookie source for tests */
   gather?: CookieGatherer;
 }
@@ -63,6 +65,8 @@ export interface RunningServer {
   policy: Policy;
   audit: AuditLog;
   close: () => Promise<void>;
+  /** live counters — no secrets, safe for dashboards */
+  stats: () => { uptimeSec: number; requestsServed: number; inFlight: number };
 }
 
 function loadOrCreateToken(tokenFile: string, rotate = false): string {
@@ -147,6 +151,15 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   const gather = options.gather ?? browserCookieGatherer;
   const policy = loadPolicy(options.policyFile);
   const audit = options.audit ?? new AuditLog({ enabled: !options.disableAudit });
+  const startedAt = Date.now();
+  const maxConcurrent = options.maxConcurrent ?? 8;
+  let inFlight = 0;
+  let served = 0;
+  let reqCounter = 0;
+  // Sliding-window rate limiter, one bucket per token hash. In-memory by
+  // design: it guards a single daemon process; restart resets it (and the
+  // persistent budget in usage.json still applies).
+  const rateBuckets = new Map<string, number[]>();
 
   const httpServer = createHttpServer((req, res) => {
     void handle(req, res).catch((err) => {
@@ -154,20 +167,44 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     });
   });
 
-  function authorize(hostname: string, reqToken: string): { ok: boolean; reason: string; name: string | null; fp: string } {
+  function authorize(hostname: string, reqToken: string): { ok: boolean; reason: string; name: string | null; fp: string; hash: string; entry: import("./policy.ts").TokenEntry | null } {
     const isAdmin = reqToken !== "" && timingSafeEqualStr(reqToken, token);
     const verdict = evaluate(policy, reqToken, isAdmin, hostname);
-    return { ok: verdict.verdict === "allow", reason: verdict.reason, name: verdict.tokenName, fp: tokenFingerprint(reqToken) };
+    const entry = isAdmin ? null : (policy.tokens.find((t) => t.tokenHash === hashToken(reqToken)) ?? null);
+    return { ok: verdict.verdict === "allow", reason: verdict.reason, name: verdict.tokenName, fp: tokenFingerprint(reqToken), hash: hashToken(reqToken), entry };
+  }
+
+  /** Sliding-window check; charges the bucket only when allowed. */
+  function rateLimitAllowed(tokenHash: string, limitPerMin: number | null | undefined): boolean {
+    if (typeof limitPerMin !== "number" || limitPerMin <= 0) return true;
+    const now = Date.now();
+    const windowStart = now - 60_000;
+    const bucket = (rateBuckets.get(tokenHash) ?? []).filter((t) => t > windowStart);
+    if (bucket.length >= limitPerMin) {
+      rateBuckets.set(tokenHash, bucket);
+      return false;
+    }
+    bucket.push(now);
+    rateBuckets.set(tokenHash, bucket);
+    return true;
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const started = Date.now();
+    const reqId = `req_${String(++reqCounter).padStart(5, "0")}`;
     const finish = (status: number): void => {
-      process.stderr.write(`read-cookies serve: ${req.method} ${req.url} -> ${status} (${Date.now() - started}ms)\n`);
+      process.stderr.write(`read-cookies serve: [${reqId}] ${req.method} ${req.url} -> ${status} (${Date.now() - started}ms)\n`);
     };
     try {
       if (req.method === "GET" && req.url === "/health") {
-        sendJson(res, 200, { ok: true, service: "read-cookies", version: 1 });
+        sendJson(res, 200, {
+          ok: true,
+          service: "read-cookies",
+          version: 1,
+          uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+          requestsServed: served,
+          inFlight,
+        });
         finish(200);
         return;
       }
@@ -216,20 +253,44 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
           finish(403);
           return;
         }
+        if (!rateLimitAllowed(verdict.hash, verdict.entry?.rateLimitPerMin)) {
+          audit.write({ event: "rate_limited", tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET", detail: `limit ${verdict.entry?.rateLimitPerMin}/min`, reqId });
+          sendJson(res, 429, { error: `rate limit exceeded for token "${verdict.name}" (${verdict.entry?.rateLimitPerMin}/min)` });
+          finish(429);
+          return;
+        }
+        const charged = chargeUsage(verdict.hash, verdict.entry?.maxRequests);
+        if (!charged.allowed) {
+          audit.write({ event: "budget_exhausted", tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET", detail: `maxRequests=${verdict.entry?.maxRequests}`, reqId });
+          sendJson(res, 403, { error: `token "${verdict.name}" exhausted its request budget (maxRequests=${verdict.entry?.maxRequests})` });
+          finish(403);
+          return;
+        }
+        if (inFlight >= maxConcurrent) {
+          sendJson(res, 503, { error: `busy: ${inFlight} requests in flight (limit ${maxConcurrent})` });
+          finish(503);
+          return;
+        }
+        inFlight += 1;
         try {
           const result = await executeProxiedRequest(spec, gather, null, { redactAll: options.redactAllResponses === true });
+          served += 1;
           auditRequest(audit, {
             tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET",
             status: result.status, cookieCount: result.cookiesInjected.reduce((n, s) => n + s.count, 0),
             setCookieCount: result.setCookieCount, elapsedMs: result.elapsedMs,
             redactions: result.redactedOccurrences,
             detail: spec.scrubSecrets === false ? "scrub=off" : undefined,
+            reqId,
           });
           sendJson(res, 200, result);
           finish(200);
         } catch (err) {
+          served += 1;
           sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
           finish(502);
+        } finally {
+          inFlight -= 1;
         }
         return;
       }
@@ -355,5 +416,10 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         httpServer.closeAllConnections();
         httpServer.close((err) => (err === undefined ? resolve() : reject(err)));
       }),
+    stats: () => ({
+      uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+      requestsServed: served,
+      inFlight,
+    }),
   };
 }

@@ -81,11 +81,23 @@ event to the audit log (browser, domain filter, count, format — no values) and
 prints a plaintext warning to stderr so it cannot slip into a transcript
 unnoticed. `export` (portable store) additionally requires `--confirm`.
 
-### 5. Audit everything, store nothing
+### 5. Audit everything, store nothing — and prove it wasn't edited
 
 Every credential-touching operation appends a JSONL event (token fingerprint,
-host, path, counts, redaction count). The audit layer strips query strings and
-never accepts names or values. The log rotates at 5 MiB.
+host, path, counts, redaction count, request id). The audit layer strips query
+strings and never accepts names or values. The log rotates at 5 MiB.
+
+Each record carries `prev` + `hash` (sha256 of the previous hash and the
+canonical record): `audit verify` (and `status`, which embeds the verdict)
+walks the chain and pinpoints modified, inserted or removed records. The chain
+is *tamper-evident*, not tamper-proof — someone with write access can rewrite
+the whole history consistently; what it catches is casual or partial edits.
+Records written before v2 have no hash (`legacy` count) and are tolerated as
+chain start points; logs written by pre-chain versions may legitimately verify
+`ok:false` at the boundary — run `audit clear` to start a clean chain if you
+don't need that history. Multiple processes append safely: every write seeds
+from the on-disk chain tail, and a record whose `prev` is empty starts a new
+legitimate segment (restart/rotation).
 
 ### 6. Local isolation
 
@@ -94,6 +106,20 @@ The daemon binds 127.0.0.1 only, requires a bearer token (admin token in a
 restrict callers per-domain. Chromium decryption requires a macOS keychain
 consent click; Safari requires Full Disk Access — both are user-visible
 consent gates, not silent paths.
+
+Scoped tokens can additionally be constrained at issue time —
+`policy token add <name> --domains <list> [--expires-in 30d] [--max-requests N]
+[--rate-limit 30]`:
+- **expiry** — denied after the timestamp (policy evaluation);
+- **request budget** — total authorized requests, persisted in `usage.json`,
+  enforced server-side (`403 budget_exhausted` when gone);
+- **rate limit** — sliding-window requests/minute, in-process (`429`);
+- **rotation** — `policy token rotate <name>` issues a new plaintext and
+  revokes the old hash immediately, keeping scope and limits.
+The policy and usage files are written atomically (tmp + rename) so a crash
+never leaves half an authorization state. The daemon also caps concurrent
+proxied requests (default 8, `503` beyond) and shuts down gracefully on
+SIGTERM/SIGINT with a final audit event.
 
 ## Out of scope (honest limits)
 
@@ -111,13 +137,17 @@ consent gates, not silent paths.
   truncate, split) before echoing them defeat substring matching; values under
   8 bytes are not scrubbed from free text at all.
 - **`saveTo` files** bypass body scrubbing (bytes never enter the response).
+- The audit hash chain is tamper-evident, not tamper-proof (see invariant 5).
 - Encrypted portable exports are protected by the passphrase (AES-256-GCM +
   scrypt); a weak passphrase is a weak export.
 
 ## Verifying this document
 
-`npm test` in `read-cookies/` includes a dedicated suite (`test/redact.test.ts`)
-covering: body/header/redirect/URL scrubbing of reflected cookie values,
-credential (bearer) scrubbing, base64 alignment handling, the short-value
-cutoff, and the no-op case. Run `npm run typecheck && npm test` — both green is
-the minimum bar for any change touching the request path.
+`npm test` in `read-cookies/` includes dedicated suites: `test/redact.test.ts`
+(body/header/redirect/URL scrubbing, base64 alignments, short-value cutoff,
+byte-faithful opt-out) and `test/platform2.test.ts` (audit chain tamper
+detection + legacy tolerance + query filters, token expiry/rotation/validation,
+usage budgets, CRLF header rejection, downgrade detection, charset decoding,
+JWT pattern scrubbing, rate-limit/429, budget/403, concurrency/503). Run
+`npm run typecheck && npm test` — both green is the minimum bar for any change
+touching the request path.

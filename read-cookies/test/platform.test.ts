@@ -82,7 +82,9 @@ test("response redaction masks sensitive JSON keys only", () => {
 test("audit log strips URL query and rotates", () => {
   const dir = mkdtempSync(join(tmpdir(), "audit-"));
   try {
-    const log = new AuditLog({ file: join(dir, "audit.log"), maxBytes: 200 });
+    // v2 records carry prev/hash (~300B each): 500 rotates once after the
+    // second write while keeping all three records across .log.1 + .log
+    const log = new AuditLog({ file: join(dir, "audit.log"), maxBytes: 500 });
     log.write({ event: "request", tokenFp: "fp123", url: "https://secret.example/path?token=TOPSECRET", method: "GET", status: 200, cookieCount: 2, setCookieCount: 0, elapsedMs: 1 });
     log.write({ event: "request", tokenFp: "fp123", url: "https://secret.example/path2?x=1", method: "GET", status: 200, cookieCount: 1, setCookieCount: 0, elapsedMs: 1 });
     log.write({ event: "request", tokenFp: "fp123", url: "https://secret.example/path3", method: "GET", status: 200, cookieCount: 1, setCookieCount: 0, elapsedMs: 1 });
