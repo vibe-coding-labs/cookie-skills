@@ -109,6 +109,8 @@ daemon 启动时读取 `~/.read-cookies/policy.json`（缺失 = 放行一切，�
 
 **防篡改哈希链**：每条记录携带 `prev`（上一条哈希）与 `hash`（sha256），`audit verify` 从旧到新走链校验，任何中间记录被修改/删除/插入都会报出首个断链行号；链尾按每次写入重新探测，多个进程交错追加不会分叉，旧版本的无哈希记录作为链起点容忍。
 
+**审计报告**：`audit report`（CLI）与 `GET /v1/audit/report`（daemon，admin token）把过滤后的审计历史渲染成运营汇总——事件/状态类分布、Top 主机、token 使用、小时级时间线（>72 桶自动降为 6h/天粒度）、scrub 关闭清单与 5xx 明细；`--format text` 输出 Markdown，默认/`--format json` 输出同构 JSON。报告只含审计层已有字段，结构上不可能泄漏 Cookie 名/值。
+
 **组合条件查询**：`audit query` 按任意条件组合过滤并统计/导出：
 
 ```bash
@@ -118,6 +120,18 @@ node src/cli.ts audit query --redactions-min 1 --detail timeout --export out.csv
 ```
 
 条件（全部 AND）：`--event`、`--host`、`--token-name`、`--since/--until`（ISO 或 `30s/10m/2h/1d` 相对值）、`--method`（大小写不敏感）、`--status`（`4xx` 状态类或精确状态码）、`--redactions-min`、`--detail`（子串，大小写不敏感）、`--limit`（取最近 N 条）。`--group-by event|host|tokenName|method|status` 输出分组计数；`--export <file>` 导出 RFC 风格 CSV（0600，只含审计已脱敏字段）。
+
+### GET /v1/audit/query（admin）
+
+与 `audit query` 相同的过滤语义，查询串传参：`event/host/tokenName/since/until/method/statusClass/statusMin/statusMax/redactionsMin/detailContains/limit`。返回 `{count, filter, events}`；非数字的数值参数返回 400。scoped token 一律 403——跨 token 的审计可见性正是作用域规则要挡住的东西。
+
+### GET /v1/audit/report（admin）
+
+返回 `buildReport` 的 JSON 报告（totals/topHosts/tokenUsage/timeline/scrubDisabled/errors/window）。
+
+### POST /v1/policy/explain（admin）
+
+策略判定 dry-run 追踪。请求体 `{host（必填）, path?, tokenName?, asAdmin?}`；`tokenName` 按存储的 token 名追踪（无需明文），`asAdmin` 模拟管理 token。返回逐步 trace（deny-rules → routes → token-scope/domains/paths → allow-rules → default）与最终判定。未知 token 名 404，缺 host 400，scoped token 403。
 
 ### 响应头语义
 

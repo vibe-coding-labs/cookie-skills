@@ -83,11 +83,19 @@ const upstream = createServer((req, res) => {
     hopCounts.set(url, seen + 1);
     if (seen >= hops) {
       res.writeHead(200, { "content-type": "text/plain" });
-      res.end(`final after ${hops} hops`);
+      res.end(`final after ${hops} hops method=${req.method}`);
     } else {
       res.writeHead(302, { location: url });
       res.end();
     }
+    return;
+  }
+  if (url.startsWith("/hang")) {
+    const ms = Math.min(Number(new URL(url, "http://x").searchParams.get("ms") ?? "2000"), 10_000);
+    setTimeout(() => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`finally after ${ms}ms`);
+    }, ms);
     return;
   }
   if (url === "/propfind") {
@@ -133,14 +141,30 @@ for (const c of manifest.cases.filter((x) => x.client === false)) {
   if (proto.auth === "admin") headers.authorization = `Bearer ${TOKEN}`;
   else if (proto.auth === "wrong") headers.authorization = "Bearer wrong-token";
   let status = 0;
+  let payload = null;
   try {
     const res = await fetch(base + proto.path, { method: proto.method, headers, body: proto.body });
     status = res.status;
-    await res.arrayBuffer();
+    const text = await res.text();
+    try { payload = JSON.parse(text); } catch { payload = text; }
   } catch { /* network errors surface as status 0 -> FAIL */ }
-  const ok = status === (c.expect?.status ?? 0);
+  const problems = [];
+  if (c.expect?.status !== undefined && status !== c.expect.status) problems.push(`expected ${c.expect.status}, got ${status}`);
+  if (c.expect?.bodyContains !== undefined) {
+    const body = typeof payload === "object" && payload !== null && "body" in payload ? String(payload.body ?? "") : String(payload ?? "");
+    if (!body.includes(c.expect.bodyContains)) problems.push(`body does not contain ${JSON.stringify(c.expect.bodyContains)}`);
+  }
+  if (c.expect?.redirects !== undefined) {
+    const chain = typeof payload === "object" && payload !== null ? payload.redirectChain : undefined;
+    if (!Array.isArray(chain) || chain.length !== c.expect.redirects) problems.push(`expected redirectChain length ${c.expect.redirects}`);
+  }
+  if (c.expect?.redirectsGte !== undefined) {
+    const chain = typeof payload === "object" && payload !== null ? payload.redirectChain : undefined;
+    if (!Array.isArray(chain) || chain.length < c.expect.redirectsGte) problems.push(`expected redirectChain >= ${c.expect.redirectsGte}`);
+  }
+  const ok = problems.length === 0;
   if (ok) { pass += 1; console.log(`pass: ${c.id} (protocol)`); }
-  else { fail += 1; failures.push(`${c.id}: expected ${c.expect?.status}, got ${status}`); }
+  else { fail += 1; failures.push(`${c.id}: ${problems.join("; ")}`); }
 }
 
 // ---------- client-driven cases via per-language drivers ----------

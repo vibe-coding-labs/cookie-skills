@@ -19,6 +19,11 @@ import { safariCookiePath, countSafariCookies, extractSafariCookies } from "./sa
 import { executeProxiedRequest, browserCookieGatherer, type ProxyRequestSpec, type ProxyResponse } from "./httpproxy.ts";
 import { startServer, countCookies, DEFAULT_PORT, DEFAULT_TOKEN_FILE } from "./server.ts";
 import { loadPolicy, savePolicy, createScopedToken, rotateScopedToken, removeScopedToken, validatePolicy, parseDuration, matchPathPattern, tokenFingerprint } from "./policy.ts";
+import { toCsv } from "./csv.ts";
+import { buildReport, renderMarkdown, renderHtml } from "./report.ts";
+import { captureSnapshot, loadSnapshots, saveSnapshot, getSnapshot, diffSnapshots, summarizeDiff, defaultSnapshotsFile } from "./snapshot.ts";
+import { explainPolicy } from "./policyexplain.ts";
+import { storeEntriesAsCookieEntries } from "./portablestore.ts";
 import { AuditLog } from "./audit.ts";
 import { evaluateCheck } from "./sessioncheck.ts";
 import { scanLocalStorage } from "./localstorage.ts";
@@ -69,6 +74,9 @@ interface CliArgs {
   domainsScope: string[];
   tokenName: string | null;
   out2: string | null;
+  snapshotsFile: string | null;
+  snapshotDomain: string | null;
+  asAdmin: boolean;
   inFile: string | null;
   passphrase: string | null;
   jobName: string | null;
@@ -116,8 +124,9 @@ Commands:
   check     is the login session still usable? tri-state result, no secrets
   status    show daemon/policy/store/keepalive state
   stop      stop a running daemon
-  policy    domain allow/deny + scoped API tokens (policy show/token add ...)
-  audit     show|verify|clear the audit log (tamper-evident hash chain)
+  policy    domain allow/deny + scoped API tokens (policy show/token add/explain ...)
+  snapshot  save|list|show|diff cookie-session snapshots (values hashed, never stored)
+  audit     show|query|report|verify|clear the audit log (tamper-evident hash chain)
   keys      list localStorage credential key names for an origin (no values)
   export    write cookies to a portable file (--passphrase to encrypt)
   import    import a portable export into the encrypted local store
@@ -263,6 +272,9 @@ function parseArgs(argv: string[]): CliArgs {
     domainsScope: [],
     tokenName: null,
     out2: null,
+    snapshotsFile: null,
+    snapshotDomain: null,
+    asAdmin: false,
     inFile: null,
     passphrase: null,
     jobName: null,
@@ -402,6 +414,15 @@ function parseArgs(argv: string[]): CliArgs {
         args.groupBy = v;
         break;
       }
+      case "--snapshots":
+        args.snapshotsFile = next();
+        break;
+      case "--snapshot-domain":
+        args.snapshotDomain = next();
+        break;
+      case "--as-admin":
+        args.asAdmin = true;
+        break;
       case "--export":
         args.exportFile = next();
         break;
@@ -431,6 +452,15 @@ function parseArgs(argv: string[]): CliArgs {
         args.groupBy = v;
         break;
       }
+      case "--snapshots":
+        args.snapshotsFile = next();
+        break;
+      case "--snapshot-domain":
+        args.snapshotDomain = next();
+        break;
+      case "--as-admin":
+        args.asAdmin = true;
+        break;
       case "--export":
         args.exportFile = next();
         break;
@@ -610,7 +640,7 @@ function parseArgs(argv: string[]): CliArgs {
       throw new UsageError("missing command (run with --help for the list)");
     }
     const cmd = positional[0] ?? "";
-    const KNOWN = ["list", "cookies", "send", "serve", "check", "status", "stop", "store",
+    const KNOWN = ["list", "cookies", "send", "serve", "check", "status", "stop", "store", "snapshot",
       "policy", "audit", "keys", "export", "import", "keepalive", "install-service", "uninstall-service", "mcp"];
     if (!KNOWN.includes(cmd)) {
       throw new UsageError(`unknown command "${cmd}" (expected: ${KNOWN.join(" | ")})`);
@@ -957,6 +987,25 @@ function runPolicy(args: CliArgs): number {
       out({ valid: errors.length === 0, errors });
       return errors.length === 0 ? 0 : 1;
     }
+    case "explain": {
+      const host = positionalArg(2);
+      let path = "/";
+      try {
+        const p = positionalArg(3);
+        if (p !== "") path = p;
+      } catch { /* path is optional */ }
+      const entry = args.tokenName !== null ? policy.tokens.find((t) => t.name === args.tokenName) : undefined;
+      if (args.tokenName !== null && entry === undefined) {
+        throw new UsageError(`no token named "${args.tokenName}"`);
+      }
+      const x = explainPolicy(policy, {
+        token: entry === undefined ? "simulated-caller" : "",
+        isAdmin: args.asAdmin,
+        ...(entry === undefined ? {} : { asEntry: entry }),
+      }, host, path);
+      out(x);
+      return 0;
+    }
     case "token": {
       const op = positionalArg(2);
       if (op === "add") {
@@ -1007,6 +1056,52 @@ function positionalArg(index: number): string {
   return v;
 }
 
+/** Cookie session snapshots: save/list/show/diff, values hashed never stored. */
+function runSnapshot(args: CliArgs): number {
+  const out = (o: unknown): void => {
+    process.stdout.write(JSON.stringify(o, null, 2) + "\n");
+  };
+  const file = args.snapshotsFile ?? defaultSnapshotsFile();
+  const op = positionalArg(1);
+  if (op === "save") {
+    const label = positionalArg(2);
+    const entries = storeEntriesAsCookieEntries(defaultStoreFile()) as unknown as import("./types.ts").CookieEntry[];
+    const snap = captureSnapshot(entries, label, args.snapshotDomain);
+    saveSnapshot(snap, file);
+    new AuditLog().write({ event: "snapshot-save", detail: `label=${label} cookies=${snap.cookies.length}${args.snapshotDomain !== null ? ` domain=${args.snapshotDomain}` : ""}` });
+    out({ id: snap.id, label: snap.label, capturedAt: snap.capturedAt, domain: snap.domain, cookies: snap.cookies.length, file });
+    return 0;
+  }
+  if (op === "list") {
+    out(loadSnapshots(file).map((s) => ({ id: s.id, label: s.label, capturedAt: s.capturedAt, domain: s.domain, cookies: s.cookies.length })));
+    return 0;
+  }
+  if (op === "show") {
+    const s = getSnapshot(positionalArg(2), file);
+    if (s === null) throw new UsageError(`snapshot "${positionalArg(2)}" not found`);
+    out(s);
+    return 0;
+  }
+  if (op === "diff") {
+    const a = getSnapshot(positionalArg(2), file);
+    if (a === null) throw new UsageError(`snapshot "${positionalArg(2)}" not found`);
+    const b = getSnapshot(positionalArg(3), file);
+    if (b === null) throw new UsageError(`snapshot "${positionalArg(3)}" not found`);
+    const diff = diffSnapshots(a, b);
+    out({
+      before: { id: a.id, label: a.label },
+      after: { id: b.id, label: b.label },
+      summary: summarizeDiff(diff),
+      added: diff.added,
+      removed: diff.removed,
+      changed: diff.changed,
+      unchanged: diff.unchanged,
+    });
+    return 0;
+  }
+  throw new UsageError("snapshot save <label> [--snapshot-domain d] | list | show <id|label> | diff <a> <b>");
+}
+
 function runAudit(args: CliArgs): number {
   const log = new AuditLog();
   const sub = positionalArg(1);
@@ -1019,6 +1114,19 @@ function runAudit(args: CliArgs): number {
     const verdict = log.verify();
     process.stdout.write(JSON.stringify(verdict, null, 2) + "\n");
     return verdict.ok ? 0 : 1;
+  }
+  if (sub === "report") {
+    const report = buildReport(log, auditFilterFrom(args));
+    // --format json stays JSON; everything else renders Markdown (html via --format html is not in the enum, so: --format text/header/netscape all mean Markdown here)
+    const format = args.format === "json" ? "json" : "md";
+    const text = format === "json" ? JSON.stringify(report, null, 2) + "\n" : renderMarkdown(report);
+    if (args.out2 !== null) {
+      writeFileSync(args.out2, text, { mode: 0o600 });
+      process.stdout.write(JSON.stringify({ written: args.out2, format, events: report.totals.events }) + "\n");
+    } else {
+      process.stdout.write(text);
+    }
+    return 0;
   }
   // default (and explicit "show"): filtered view
   const filter = auditFilterFrom(args);
@@ -1071,18 +1179,13 @@ function auditFilterFrom(args: CliArgs): import("./audit.ts").AuditFilter {
 
 const CSV_COLUMNS = ["ts", "event", "host", "path", "method", "status", "cookieCount", "setCookieCount", "redactions", "tokenName", "reqId", "detail"] as const;
 
-/** RFC-4180-ish CSV with sanitized audit fields only. */
+/** RFC 4180 CSV with sanitized audit fields only. */
 export function eventsToCsv(events: import("./audit.ts").AuditEvent[]): string {
-  const escape = (v: unknown): string => {
-    const str = v === undefined || v === null ? "" : String(v);
-    return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
-  };
-  const rows = [CSV_COLUMNS.join(",")];
-  for (const e of events) {
+  const rows = events.map((e) => {
     const rec = e as unknown as Record<string, unknown>;
-    rows.push(CSV_COLUMNS.map((c) => escape(rec[c])).join(","));
-  }
-  return rows.join("\n") + "\n";
+    return CSV_COLUMNS.map((c) => (rec[c] === undefined || rec[c] === null ? "" : String(rec[c])));
+  });
+  return toCsv([CSV_COLUMNS, ...rows]);
 }
 
 async function runCheck(args: CliArgs): Promise<number> {
@@ -1415,6 +1518,7 @@ async function main(): Promise<number> {
     if (args.command === "policy") return runPolicy(args);
     if (args.command === "store") return runStore(args);
     if (args.command === "audit") return runAudit(args);
+    if (args.command === "snapshot") return runSnapshot(args);
     if (args.command === "keys") return runKeys(args);
     if (args.command === "export") return await runExport(args);
     if (args.command === "import") return runImport(args);

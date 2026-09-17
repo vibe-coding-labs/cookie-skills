@@ -143,7 +143,7 @@ test("eventsToCsv: column order, RFC-style escaping and empty-field handling", (
     { ts: "2026-09-17T10:00:00.000Z", event: "request", host: "a.com", path: "/x", method: "GET", status: 200, cookieCount: 2, setCookieCount: 0, redactions: 1, tokenName: "ci", reqId: "req_00001" },
     { ts: "2026-09-17T10:01:00.000Z", event: "request", host: "b.com", method: "POST", status: 502, detail: 'say "hi", bye' },
   ]);
-  const lines = csv.split("\n");
+  const lines = csv.replace(/\r\n/g, "\n").split("\n");
   assert.equal(lines[0], "ts,event,host,path,method,status,cookieCount,setCookieCount,redactions,tokenName,reqId,detail");
   assert.equal(lines[1], "2026-09-17T10:00:00.000Z,request,a.com,/x,GET,200,2,0,1,ci,req_00001,");
   assert.equal(lines[2], '2026-09-17T10:01:00.000Z,request,b.com,,POST,502,,,,,,"say ""hi"", bye"', "quotes doubled, field quoted on comma/quote");

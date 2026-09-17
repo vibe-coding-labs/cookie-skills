@@ -82,6 +82,10 @@ node src/cli.ts policy token add ci --domains github.com   # 签发只限 github
 node src/cli.ts audit show --limit 20          # 审计：token 指纹/域名/注入数（无 Cookie 值，query 已剥除）
 node src/cli.ts audit query --status 5xx --since 24h --group-by host   # 组合条件查询 + 分组统计
 node src/cli.ts audit query --method POST --redactions-min 1 --export incidents.csv   # 导出 CSV（仅脱敏字段）
+node src/cli.ts audit report --format text                    # 审计汇总报告（Markdown；--format json 出机器可读）
+node src/cli.ts snapshot save before-cleanup --snapshot-domain github.com   # 会话快照（值只存 sha256 前 16 位）
+node src/cli.ts snapshot diff before-cleanup after-cleanup    # 快照差异：added/removed/changed（值变更）/unchanged
+node src/cli.ts policy explain github.com /api/x --token-name ci   # 策略判定逐步追踪（dry-run，不含明文）
 node src/cli.ts check --url https://github.com/notifications --indicator github   # 会话存活三态判定
 node src/cli.ts keys --browser chrome --auth-origin https://example.com           # localStorage 凭证 key 名（无值）
 node src/cli.ts send --url https://api.example.com/me --auth-key auth_token --auth-origin https://example.com  # localStorage 凭证注入为 Bearer
@@ -97,6 +101,8 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 - **审计**：JSONL、5MB 轮转、0600，绝不记录 Cookie 名/值，URL query 强制剥除；sha256 哈希链防篡改（`audit verify`，支持多进程交错写入与分段重启）；`audit query` 支持组合条件（`--since/--until/--method/--status <N>|<Nxx>/--redactions-min/--detail/--token-name/--host`）、`--group-by event|host|tokenName|method|status` 分组统计、`--export <file>` 导出 RFC 风格 CSV（只含脱敏后的审计字段）；
 - **MCP**：`node src/cli.ts mcp` 提供三个工具（proxy_request/count/check），进程边界即授权，同样走策略与审计；
 - **便携库**：`store.json` AES-256-GCM 加密落盘，密钥优先存登录钥匙串（`security` 一次性授权）；export 需要 `--confirm`；import 支持 `--merge skip|replace` 冲突策略（默认 skip：已有条目不被导入覆盖）与 `--store <name>` 命名多库（`store.<name>.json`，`serve --store <name>` 可把命名库并入 daemon 注入池）；`store list` 清单、`store rotate-key` 换新 32 字节密钥并整体重加密（设置 READ_COOKIES_STORE_KEY 时拒绝执行）。
+- **会话快照**：`snapshots.json`（0600，上限 100 条）按 host+name+path 记录 Cookie 身份与值哈希（sha256 前 16 位），`snapshot diff` 区分新增/移除/值轮换/未变——可回答"会话是否被轮换/过期"而值从不落盘；
+- **策略解释器**：`explainPolicy` 与 evaluate() 逐阶段同构（deny-rules → routes → token-scope/domains/paths → allow-rules → default），返回每步命中详情与最终判定一致性核验（`agreesWithEvaluate`，按 token 名追踪时为 null——无法用明文重放 evaluate）；
 - **保活历史与告警**：每次 keepalive 执行写入历史环形缓冲（`keepalive history [--job <n>]`）；失败告警钩子 `keepalive alert url <webhook> | command <argv> | every <n> | clear`，在 ok→fail 转换及每 N 次连续失败时触发（webhook POST / 命令 stdin JSON，尽力而为）；`keepalive alert every <n>` 配合冷却窗口（`cooldownMinutes`）防止风暴，只有成功送达的告警才计入冷却。
 
 ## 安全边界（工具侧保证）

@@ -29,7 +29,9 @@ import { countChromiumCookiesMatching } from "./chromium.ts";
 import { extractFirefoxCookies } from "./firefox.ts";
 import { extractSafariCookies } from "./safari.ts";
 import { loadPolicy, evaluate, watchPolicy, tokenFingerprint, hashToken, chargeUsage, type Policy } from "./policy.ts";
-import { AuditLog, auditRequest } from "./audit.ts";
+import { AuditLog, auditRequest, type AuditFilter } from "./audit.ts";
+import { buildReport } from "./report.ts";
+import { explainPolicy } from "./policyexplain.ts";
 import { evaluateCheck, type CheckRules, type CheckResult } from "./sessioncheck.ts";
 import { Metrics } from "./metrics.ts";
 import { createStderrLogger, writeLog, type Logger } from "./structlog.ts";
@@ -304,6 +306,111 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         res.setHeader("www-authenticate", "Bearer");
         sendJson(res, 401, { error: "missing or invalid bearer token (see the token file printed at startup)" });
         finish(401);
+        return;
+      }
+
+      // ---- admin-only introspection surface: audit query / report / policy explain ----
+      // Scoped tokens are excluded by design: audit rows and policy traces for
+      // other tokens are exactly the cross-token visibility scope rules deny.
+      if ((req.url === "/v1/audit/query" || req.url === "/v1/audit/query/" || req.url?.startsWith("/v1/audit/query?")) && req.method === "GET") {
+        if (!isAdmin) {
+          audit.write({ event: "policy_deny", tokenFp, detail: "scoped token attempted audit query" });
+          sendJson(res, 403, { error: "audit query requires the admin token" });
+          finish(403);
+          return;
+        }
+        const params = new URL(req.url, "http://127.0.0.1").searchParams;
+        const num = (k: string): number | undefined => {
+          const v = params.get(k);
+          if (v === null || v === "") return undefined;
+          const n = Number(v);
+          if (!Number.isFinite(n)) throw new Error(`--${k} must be a number`);
+          return n;
+        };
+        let filter: AuditFilter;
+        try {
+          filter = {
+            event: params.get("event") ?? undefined,
+            host: params.get("host") ?? undefined,
+            tokenName: params.get("tokenName") ?? undefined,
+            since: params.get("since") ?? undefined,
+            until: params.get("until") ?? undefined,
+            method: params.get("method") ?? undefined,
+            statusClass: params.get("statusClass") ?? undefined,
+            statusMin: num("statusMin"),
+            statusMax: num("statusMax"),
+            redactionsMin: num("redactionsMin"),
+            detailContains: params.get("detailContains") ?? undefined,
+            limit: num("limit"),
+          };
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          finish(400);
+          return;
+        }
+        const events = audit.query(filter);
+        sendJson(res, 200, { count: events.length, filter, events });
+        finish(200);
+        return;
+      }
+
+      if ((req.url === "/v1/audit/report" || req.url === "/v1/audit/report/" || req.url?.startsWith("/v1/audit/report?")) && req.method === "GET") {
+        if (!isAdmin) {
+          audit.write({ event: "policy_deny", tokenFp, detail: "scoped token attempted audit report" });
+          sendJson(res, 403, { error: "audit report requires the admin token" });
+          finish(403);
+          return;
+        }
+        const params = new URL(req.url, "http://127.0.0.1").searchParams;
+        const filter: AuditFilter = {
+          host: params.get("host") ?? undefined,
+          tokenName: params.get("tokenName") ?? undefined,
+          since: params.get("since") ?? undefined,
+          until: params.get("until") ?? undefined,
+        };
+        sendJson(res, 200, buildReport(audit, filter));
+        finish(200);
+        return;
+      }
+
+      if (req.method === "POST" && (req.url === "/v1/policy/explain" || req.url === "/v1/policy/explain/")) {
+        if (!isAdmin) {
+          audit.write({ event: "policy_deny", tokenFp, detail: "scoped token attempted policy explain" });
+          sendJson(res, 403, { error: "policy explain requires the admin token" });
+          finish(403);
+          return;
+        }
+        const raw = await readBody(req);
+        let parsed: { host?: string; path?: string; tokenName?: string; asAdmin?: boolean } = {};
+        if (raw.trim() !== "") {
+          try {
+            parsed = JSON.parse(raw) as typeof parsed;
+          } catch {
+            sendJson(res, 400, { error: "body is not valid JSON" });
+            finish(400);
+            return;
+          }
+        }
+        if (parsed.host === undefined || parsed.host === "") {
+          sendJson(res, 400, { error: "body must include host" });
+          finish(400);
+          return;
+        }
+        const entry = parsed.tokenName !== undefined
+          ? policy.tokens.find((t) => t.name === parsed.tokenName)
+          : undefined;
+        if (parsed.tokenName !== undefined && entry === undefined) {
+          sendJson(res, 404, { error: `no token named "${parsed.tokenName}"` });
+          finish(404);
+          return;
+        }
+        const x = explainPolicy(policy, {
+          token: entry === undefined ? "simulated-caller" : "",
+          isAdmin: parsed.asAdmin === true,
+          ...(entry === undefined ? {} : { asEntry: entry }),
+        }, parsed.host, parsed.path ?? "/");
+        sendJson(res, 200, x);
+        finish(200);
         return;
       }
 
