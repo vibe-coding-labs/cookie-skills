@@ -110,7 +110,12 @@ path that exposes cookie injection beyond this machine.
 capabilities: its first call fails (401/403), and `authorize request <agent>`
 merely registers a pending note. The user's approval —
 `authorize approve <agent> --days 7|30 [...]` — is the single act that mints
-a credential; the plaintext goes to a 0600 per-agent file
+a credential, and it is a CONFIRMED act: the command first prints exactly
+what will be granted (agent, domains, validity, caps, the request id) and
+requires typing `yes`; non-interactive sessions must pass `--yes` explicitly
+so an agent can never silently approve itself. `--code` binds the approval
+to the pending request's id, so a stale or spoofed request cannot be
+approved by mistake. the plaintext goes to a 0600 per-agent file
 (`~/.read-cookies/agents/<agent>.token`), never through the chat transcript.
 Inside the validity window no re-authorization happens; once expired the
 daemon denies and the flow repeats. Re-approval replaces the credential

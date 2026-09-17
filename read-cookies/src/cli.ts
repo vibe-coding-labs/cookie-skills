@@ -23,7 +23,8 @@ import { toCsv } from "./csv.ts";
 import { buildReport, renderMarkdown, renderHtml } from "./report.ts";
 import { captureSnapshot, loadSnapshots, saveSnapshot, getSnapshot, diffSnapshots, summarizeDiff, defaultSnapshotsFile } from "./snapshot.ts";
 import { explainPolicy } from "./policyexplain.ts";
-import { requestAuthorization, approveAuthorization, authorizationStatus, listAuthorizations, revokeAuthorization } from "./authorize.ts";
+import { requestAuthorization, approveAuthorization, authorizationStatus, listAuthorizations, revokeAuthorization, previewApproval, renderGrantSummary, pruneExpired } from "./authorize.ts";
+import { createInterface } from "node:readline/promises";
 import { storeEntriesAsCookieEntries } from "./portablestore.ts";
 import { AuditLog } from "./audit.ts";
 import { evaluateCheck } from "./sessioncheck.ts";
@@ -91,6 +92,7 @@ interface CliArgs {
   maxCookies: number | null;
   cookieNames: string[];
   days: number | null;
+  code: string | null;
   force: boolean;
   rateLimitPerMin: number | null;
   auditEvent: string | null;
@@ -209,12 +211,16 @@ Options (authorize):
   authorize request <agent> [--domains a,b]
         agent-side: register a pending request (no secrets); reports "valid"
         and exits 0 while a credential is inside its window
-  authorize approve <agent> --days <n> [--domains a,b] [--max-cookies k]
-        [--cookie-names a,b]
-        user-side: THE authorization act — mints a scoped token that expires
-        after n days and writes it to ~/.read-cookies/agents/<agent>.token
-        (0600); re-approval after (or before) expiry replaces the credential
-  authorize status [<agent>] | revoke <agent>
+  authorize approve <agent> --days <n> [--code <id>] [--domains a,b]
+        [--max-cookies k] [--cookie-names a,b]
+        user-side: THE authorization act. Shows exactly what will be granted
+        and asks for typed confirmation (yes) — pass --yes to skip the prompt
+        in scripts. --code must match the id the agent's request printed.
+        Mints a scoped token that expires after n days and writes it to
+        ~/.read-cookies/agents/<agent>.token (0600); re-approval after (or
+        before) expiry replaces the credential
+  authorize status [<agent>] | revoke <agent> | prune
+        prune removes expired credentials from the policy (housekeeping)
 
 Options (policy):
   policy show
@@ -317,6 +323,7 @@ function parseArgs(argv: string[]): CliArgs {
     maxCookies: null,
     cookieNames: [],
     days: null,
+    code: null,
     force: false,
     rateLimitPerMin: null,
     auditEvent: null,
@@ -428,7 +435,11 @@ function parseArgs(argv: string[]): CliArgs {
         break;
       }
       case "--force":
+      case "--yes":
         args.force = true;
+        break;
+      case "--code":
+        args.code = next();
         break;
       case "--event":
         args.auditEvent = next();
@@ -1152,7 +1163,7 @@ function positionalArg(index: number): string {
  * Agent authorization flow: request (agent) -> approve (user, mints the
  * TTL credential) -> status/revoke. See src/authorize.ts for semantics.
  */
-function runAuthorize(args: CliArgs): number {
+async function runAuthorize(args: CliArgs): Promise<number> {
   const out = (o: unknown): void => {
     process.stdout.write(JSON.stringify(o, null, 2) + "\n");
   };
@@ -1175,11 +1186,45 @@ function runAuthorize(args: CliArgs): number {
   if (op === "approve") {
     const agent = positionalArg(2);
     if (args.days === null) throw new UsageError("authorize approve requires --days <n> (credential validity, e.g. 7 or 30)");
+    // The user must SEE what is about to be granted and confirm it. In a
+    // non-interactive session (agents, scripts) confirmation must be explicit
+    // via --yes; a silent TTY-less grant would defeat the whole flow.
+    const preview = previewApproval(agent, {
+      days: args.days,
+      domains: args.domainsScope,
+      maxCookies: args.maxCookies,
+      cookieNames: args.cookieNames.length > 0 ? args.cookieNames : null,
+    });
+    if (preview.domains.length === 0) {
+      throw new UsageError(`no domains for "${agent}" — pass --domains or have the agent include them in its request`);
+    }
+    process.stdout.write(renderGrantSummary(preview) + "\n");
+    if (!args.force) {
+      if (!process.stdin.isTTY) {
+        throw new UsageError("refusing to grant without user confirmation in a non-interactive session — re-run with --yes after the user approved");
+      }
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      let answer = "";
+      try {
+        answer = (await rl.question("Confirm this grant? Type 'yes' to confirm, anything else aborts: ")).trim().toLowerCase();
+      } catch {
+        // stdin closed (Ctrl+D / EOF) at the prompt: abort cleanly, never crash
+        rl.close();
+        process.stdout.write("aborted (input closed) — nothing was granted\n");
+        return 0;
+      }
+      rl.close();
+      if (answer !== "yes" && answer !== "y") {
+        process.stdout.write("aborted — nothing was granted\n");
+        return 0;
+      }
+    }
     const r = approveAuthorization(agent, {
       days: args.days,
       domains: args.domainsScope,
       maxCookies: args.maxCookies,
       cookieNames: args.cookieNames.length > 0 ? args.cookieNames : null,
+      expectedCode: args.code,
     });
     out({
       authorized: true,
@@ -1217,7 +1262,11 @@ function runAuthorize(args: CliArgs): number {
     out({ agent, ...r, note: r.revoked ? "credential deleted; holders of the plaintext are cut off immediately" : "no credential existed" });
     return 0;
   }
-  throw new UsageError("authorize request <agent> [--domains a,b] | approve <agent> --days 7 [--domains ...] [--max-cookies n] [--cookie-names a,b] | status [<agent>] | revoke <agent>");
+  if (op === "prune") {
+    out(pruneExpired());
+    return 0;
+  }
+  throw new UsageError("authorize request <agent> [--domains a,b] | approve <agent> --days 7 [--code <id>] [--domains ...] [--max-cookies n] [--cookie-names a,b] | status [<agent>] | revoke <agent> | prune");
 }
 
 /** Cookie session snapshots: save/list/show/diff, values hashed never stored. */
@@ -1683,7 +1732,7 @@ async function main(): Promise<number> {
     if (args.command === "store") return runStore(args);
     if (args.command === "audit") return runAudit(args);
     if (args.command === "snapshot") return runSnapshot(args);
-    if (args.command === "authorize") return runAuthorize(args);
+    if (args.command === "authorize") return await runAuthorize(args);
     if (args.command === "keys") return runKeys(args);
     if (args.command === "export") return await runExport(args);
     if (args.command === "import") return runImport(args);

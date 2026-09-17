@@ -337,7 +337,9 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
 
       if (reqToken === "" || (!isAdmin && !knownToken)) {
         res.setHeader("www-authenticate", "Bearer");
-        sendJson(res, 401, { error: "missing or invalid bearer token (see the token file printed at startup)" });
+        sendJson(res, 401, {
+          error: "missing or invalid bearer token — agents: run `authorize request <name>`, then the user approves via `authorize approve <name> --days 30`; the credential lands in ~/.read-cookies/agents/<name>.token (READ_COOKIES_TOKEN_FILE)",
+        });
         finish(401);
         return;
       }
@@ -474,7 +476,11 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         if (!verdict.ok) {
           metrics.inc("policy_denied_total");
           audit.write({ event: "policy_deny", tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET", detail: verdict.reason, reqId });
-          sendJson(res, 403, { error: `policy denied: ${verdict.reason}` });
+          const expired = verdict.reason.includes("expired");
+          sendJson(res, 403, {
+            error: `policy denied: ${verdict.reason}`,
+            ...(expired && verdict.name !== null ? { hint: `credential expired — re-authorization required: authorize approve ${verdict.name} --days 30` } : {}),
+          });
           finish(403);
           return;
         }
@@ -605,7 +611,11 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         const verdict = authorize(hostname, reqToken, new URL(body.url).pathname);
         if (!verdict.ok) {
           audit.write({ event: "policy_deny", tokenFp, tokenName: verdict.name, url: body.url, detail: verdict.reason });
-          sendJson(res, 403, { error: `policy denied: ${verdict.reason}` });
+          const expired = verdict.reason.includes("expired");
+          sendJson(res, 403, {
+            error: `policy denied: ${verdict.reason}`,
+            ...(expired && verdict.name !== null ? { hint: `credential expired — re-authorization required: authorize approve ${verdict.name} --days 30` } : {}),
+          });
           finish(403);
           return;
         }

@@ -130,7 +130,7 @@ export function requestAuthorization(agent: string, domains: string[] = [], home
  */
 export function approveAuthorization(
   agent: string,
-  options: { days: number; domains?: string[]; maxCookies?: number | null; cookieNames?: string[] | null } ,
+  options: { days: number; domains?: string[]; maxCookies?: number | null; cookieNames?: string[] | null; expectedCode?: string | null },
   home: string = authorizeHome(),
 ): { binding: AuthorizeBinding; tokenFile: string } {
   validName(agent);
@@ -138,6 +138,12 @@ export function approveAuthorization(
     throw new Error(`--days expects a positive integer (e.g. 7 or 30), got ${options.days}`);
   }
   const pending = readPending(agent, home);
+  // The pending request carries a random code the agent shows the user;
+  // when the user passes --code it must match, so a stale or spoofed
+  // request can never be mistaken for the one on screen.
+  if (pending !== null && options.expectedCode !== undefined && options.expectedCode !== null && options.expectedCode !== pending.code) {
+    throw new Error(`--code ${options.expectedCode} does not match the pending request code ${pending.code} — refusing to approve the wrong request`);
+  }
   const domains = (options.domains !== undefined && options.domains.length > 0)
     ? options.domains
     : pending?.domains ?? [];
@@ -171,6 +177,96 @@ export function approveAuthorization(
   audit.write({ event: "authorize_grant", detail: `agent=${agent} days=${options.days} domains=${domains.join(",")}` });
 
   return { binding: bindingOf(entry), tokenFile: tFile };
+}
+
+export interface ApprovalPreview {
+  agent: string;
+  /** the pending request's random code (echoed by the agent), null if none */
+  pendingCode: string | null;
+  requestedAt: string | null;
+  /** the domains the grant will carry (explicit options > pending request) */
+  domains: string[];
+  days: number;
+  maxCookies: number | null;
+  cookieNames: string[] | null;
+  /** whether a credential already exists for this agent (it will be replaced) */
+  replacesExisting: boolean;
+  existingExpiresAt: string | null;
+}
+
+/**
+ * Compute everything the user needs to SEE before confirming a grant.
+ * Pure: no files are written, no decision is made.
+ */
+export function previewApproval(
+  agent: string,
+  options: { days: number; domains?: string[]; maxCookies?: number | null; cookieNames?: string[] | null },
+  home: string = authorizeHome(),
+): ApprovalPreview {
+  validName(agent);
+  if (!Number.isInteger(options.days) || options.days <= 0) {
+    throw new Error(`--days expects a positive integer (e.g. 7 or 30), got ${options.days}`);
+  }
+  const pending = readPending(agent, home);
+  const domains = (options.domains !== undefined && options.domains.length > 0)
+    ? options.domains
+    : pending?.domains ?? [];
+  const policy = loadPolicy(join(home, "policy.json"));
+  const existing = policy.tokens.find((t) => t.name === agent);
+  return {
+    agent,
+    pendingCode: pending?.code ?? null,
+    requestedAt: pending?.requestedAt ?? null,
+    domains,
+    days: options.days,
+    maxCookies: options.maxCookies ?? null,
+    cookieNames: options.cookieNames ?? null,
+    replacesExisting: existing !== undefined,
+    existingExpiresAt: existing?.expiresAt ?? null,
+  };
+}
+
+/** Human-readable grant summary for the confirmation prompt. */
+export function renderGrantSummary(p: ApprovalPreview): string {
+  const lines = [
+    `About to grant a read-cookies credential:`,
+    `  agent      : ${p.agent}`,
+    `  domains    : ${p.domains.join(", ") || "(none!)"}`,
+    `  validity   : ${p.days} days`,
+  ];
+  if (p.maxCookies !== null) lines.push(`  max cookies: ${p.maxCookies} per request`);
+  if (p.cookieNames !== null && p.cookieNames.length > 0) lines.push(`  names      : ${p.cookieNames.join(", ")}`);
+  if (p.pendingCode !== null) lines.push(`  request id : ${p.pendingCode}${p.requestedAt !== null ? ` (requested ${p.requestedAt})` : ""}`);
+  if (p.replacesExisting) lines.push(`  replaces   : an existing credential (expired: ${p.existingExpiresAt ?? "no"})`);
+  return lines.join("\n");
+}
+
+/**
+ * Remove expired agent credentials from the policy (housekeeping; expired
+ * tokens are already denied at evaluation time — this just cleans the file).
+ */
+export function pruneExpired(home: string = authorizeHome()): { pruned: string[] } {
+  const policyFile = join(home, "policy.json");
+  const policy = loadPolicy(policyFile);
+  const now = Date.now();
+  const pruned: string[] = [];
+  const kept = policy.tokens.filter((t) => {
+    if (t.expiresAt === undefined || t.expiresAt === null) return true;
+    const ms = Date.parse(t.expiresAt);
+    if (!Number.isNaN(ms) && ms <= now) {
+      pruned.push(t.name);
+      return false;
+    }
+    return true;
+  });
+  if (pruned.length > 0) {
+    const next: Policy = { ...policy, tokens: kept };
+    const errors = validatePolicy(next);
+    if (errors.length > 0) throw new Error(`policy invalid after prune: ${errors.join("; ")}`);
+    savePolicy(next, policyFile);
+    new AuditLog({ file: join(home, "audit.log") }).write({ event: "authorize_prune", detail: `pruned=${pruned.join(",")}` });
+  }
+  return { pruned };
 }
 
 /** Binding view for `authorize status`; null when the agent has none. */
