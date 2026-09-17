@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import type { CookieEntry, ExtractOptions } from "./types.ts";
 import type { BrowserDef } from "./browsers.ts";
 import { unixSecondsToIso } from "./time.ts";
-import { decodeBinaryCookies } from "./binarycookies.ts";
+import { decodeBinaryCookiesPartial } from "./binarycookies.ts";
 import { matchesFilters, applyLimit } from "./filter.ts";
 
 function candidatePaths(): string[] {
@@ -33,7 +33,7 @@ export function countSafariCookies(): { count: number | null; error?: string } {
   const path = safariCookiePath();
   if (path === null) return { count: null };
   try {
-    return { count: decodeBinaryCookies(readFileSync(path)).length };
+    return { count: decodeBinaryCookiesPartial(readFileSync(path)).cookies.length };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "EPERM" || code === "EACCES") {
@@ -50,7 +50,8 @@ export function extractSafariCookies(browser: BrowserDef, options: ExtractOption
     return { cookies: [], errors };
   }
   try {
-    const decoded = decodeBinaryCookies(readFileSync(path));
+    const { cookies: decoded, errors: parseErrors } = decodeBinaryCookiesPartial(readFileSync(path));
+    for (const e of parseErrors) errors.push(`${path}: ${e}`);
     const cookies: CookieEntry[] = decoded.map((c) => {      const expiresAt = unixSecondsToIso(c.expires);
       return {
         browser: browser.key,

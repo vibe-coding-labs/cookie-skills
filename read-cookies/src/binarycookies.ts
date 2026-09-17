@@ -115,6 +115,45 @@ export function decodeBinaryCookies(buf: Buffer): BinaryCookie[] {
   return cookies;
 }
 
+export interface PartialDecode {
+  cookies: BinaryCookie[];
+  /** per-page parse failures; each page is independent, so one bad page never poisons the rest */
+  errors: string[];
+}
+
+/**
+ * Tolerant variant: parses as many pages as possible. A truncated or corrupt
+ * page is reported in `errors` while cookies from the healthy pages still come
+ * back — a half-readable Safari file beats no data at all. The header itself
+ * must still be valid (otherwise nothing is knowable about the layout).
+ */
+export function decodeBinaryCookiesPartial(buf: Buffer): PartialDecode {
+  const r = new Reader(buf);
+  if (r.u32be() !== MAGIC) {
+    throw new Error('binarycookies: invalid signature (expected "cook")');
+  }
+  const pageCount = r.u32be();
+  if (pageCount > MAX_PAGES) {
+    throw new Error(`binarycookies: page count too large: ${pageCount}`);
+  }
+  const pageSizes: number[] = [];
+  for (let i = 0; i < pageCount; i++) {
+    pageSizes.push(r.u32be());
+  }
+  const cookies: BinaryCookie[] = [];
+  const errors: string[] = [];
+  for (let i = 0; i < pageSizes.length; i++) {
+    const size = pageSizes[i];
+    if (size === undefined) continue;
+    try {
+      readPage(r.take(size), cookies);
+    } catch (err) {
+      errors.push(`page ${i + 1}/${pageSizes.length}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { cookies, errors };
+}
+
 function readPage(pageBuf: Buffer, out: BinaryCookie[]): void {
   const p = new Reader(pageBuf);
   const tag = p.take(4);

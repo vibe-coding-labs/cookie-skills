@@ -11,7 +11,7 @@
  */
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -37,8 +37,51 @@ export interface EncryptedFile {
   authTag: string;
 }
 
-export const STORE_FILE = join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "store.json");
 const KEYCHAIN_SERVICE = "read-cookies-store-key";
+
+/**
+ * Default store path, resolved AT CALL TIME: READ_COOKIES_HOME may be set
+ * after import (tests, launchd environment) — a module-load snapshot would
+ * silently redirect reads/writes to the wrong home.
+ */
+export function defaultStoreFile(): string {
+  return join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "store.json");
+}
+
+/** @deprecated snapshot at import time; prefer defaultStoreFile() */
+export const STORE_FILE = defaultStoreFile();
+
+/**
+ * Named stores: the default store ("default", file store.json) is the
+ * daemon's injection source; additional stores (store.<name>.json) hold
+ * separate credential sets that only leave the machine via explicit export.
+ */
+export type StoreName = string;
+
+export function storeFilePath(name?: StoreName): string {
+  const clean = (name ?? "").trim();
+  if (clean === "" || clean === "default") return defaultStoreFile();
+  if (/[^A-Za-z0-9._-]/.test(clean)) {
+    throw new Error(`invalid store name "${name}" (allowed: A-Za-z0-9._-)`);
+  }
+  return join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), `store.${clean}.json`);
+}
+
+/** All stores present on disk: default first, then named ones alphabetically. */
+export function listStores(): { name: string; file: string }[] {
+  const dir = process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies");
+  const out: { name: string; file: string }[] = [];
+  try {
+    for (const f of readdirSync(dir)) {
+      if (f === "store.json") out.push({ name: "default", file: join(dir, f) });
+      const m = /^store\.([A-Za-z0-9._-]+)\.json$/.exec(f);
+      if (m !== null && m[1] !== undefined) out.push({ name: m[1], file: join(dir, f) });
+    }
+  } catch {
+    // no home dir yet — no stores
+  }
+  return out.sort((a, b) => (a.name === "default" ? -1 : b.name === "default" ? 1 : a.name.localeCompare(b.name)));
+}
 
 function keychainAccount(): string {
   return process.env.USER || process.env.LOGNAME || "read-cookies";
@@ -115,14 +158,14 @@ export function decryptWithPassphrase(file: EncryptedFile, passphrase: string): 
   return decryptStore(file, key);
 }
 
-export function loadStore(file: string = STORE_FILE, masterKey?: Buffer): StoreEntry[] {
+export function loadStore(file: string = defaultStoreFile(), masterKey?: Buffer): StoreEntry[] {
   if (!existsSync(file)) return [];
   const master = masterKey ?? getStoreKey().key;
   const raw = JSON.parse(readFileSync(file, "utf8")) as EncryptedFile;
   return decryptStore(raw, master);
 }
 
-export function saveStore(entries: StoreEntry[], file: string = STORE_FILE, masterKey?: Buffer): void {
+export function saveStore(entries: StoreEntry[], file: string = defaultStoreFile(), masterKey?: Buffer): void {
   const master = masterKey ?? getStoreKey().key;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const enc = encryptStore(entries, master);
@@ -130,20 +173,58 @@ export function saveStore(entries: StoreEntry[], file: string = STORE_FILE, mast
   chmodSync(file, 0o600);
 }
 
-export function addEntries(newEntries: StoreEntry[], file: string = STORE_FILE, masterKey?: Buffer): number {
-  const existing = loadStore(file, masterKey);
+export type MergeMode = "skip" | "replace";
+
+/** Identity of a store entry within one store: (host, name, path). */
+function sameKey(a: StoreEntry, b: StoreEntry): boolean {
+  return a.host === b.host && a.name === b.name && a.path === b.path;
+}
+
+/**
+ * Merge incoming entries into existing ones.
+ * - "skip" (default): existing entries win — importing the same export twice
+ *   is a no-op, and a stale backup cannot overwrite fresher local state.
+ * - "replace": incoming entries win — deliberate refresh of the named keys.
+ * Unrelated entries always pass through; counts describe what happened.
+ */
+export function mergeEntries(existing: StoreEntry[], incoming: StoreEntry[], mode: MergeMode): { result: StoreEntry[]; added: number; replaced: number; skipped: number } {
+  const result = [...existing];
   let added = 0;
-  for (const e of newEntries) {
-    const idx = existing.findIndex((x) => x.host === e.host && x.name === e.name && x.path === e.path);
-    if (idx >= 0) existing[idx] = e;
-    else { existing.push(e); added += 1; }
+  let replaced = 0;
+  let skipped = 0;
+  for (const e of incoming) {
+    const idx = result.findIndex((x) => sameKey(x, e));
+    if (idx === -1) {
+      result.push(e);
+      added += 1;
+    } else if (mode === "replace") {
+      result[idx] = e;
+      replaced += 1;
+    } else {
+      skipped += 1;
+    }
   }
-  saveStore(existing, file, masterKey);
-  return added;
+  return { result, added, replaced, skipped };
+}
+
+/** Load a store, merge incoming entries with the chosen mode, persist. */
+export function importEntries(newEntries: StoreEntry[], options: { file?: string; mode?: MergeMode; masterKey?: Buffer } = {}): { added: number; replaced: number; skipped: number } {
+  const file = options.file ?? defaultStoreFile();
+  const mode: MergeMode = options.mode ?? "skip";
+  const existing = loadStore(file, options.masterKey);
+  const { result, added, replaced, skipped } = mergeEntries(existing, newEntries, mode);
+  saveStore(result, file, options.masterKey);
+  return { added, replaced, skipped };
+}
+
+/** Back-compat wrapper: previous behaviour was mode="replace". */
+export function addEntries(newEntries: StoreEntry[], file: string = defaultStoreFile(), masterKey?: Buffer): number {
+  const { added, replaced } = importEntries(newEntries, { file, mode: "replace", masterKey });
+  return added + replaced;
 }
 
 /** Store-backed cookie entries in CookieEntry-compatible shape for the gatherer. */
-export function storeEntriesAsCookieEntries(file: string = STORE_FILE, masterKey?: Buffer): {
+export function storeEntriesAsCookieEntries(file: string = defaultStoreFile(), masterKey?: Buffer): {
   host: string; name: string; value: string; path: string; secure: boolean; httpOnly: boolean;
   sameSite: "unspecified"; createdAt: string | null; expiresAt: string | null; session: boolean;
   browser: string; profile: string;

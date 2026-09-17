@@ -67,6 +67,22 @@ function queryRows(db: DatabaseSync): { rows: RawRow[]; hasCreation: boolean } {
   }
 }
 
+/** Map rows to entries one by one; a malformed row is skipped and reported, never fatal. */
+function mapRowsSafe(rows: RawRow[], browserKey: string, profile: string, hasCreation: boolean): { entries: CookieEntry[]; rowErrors: string[] } {
+  const entries: CookieEntry[] = [];
+  const rowErrors: string[] = [];
+  for (const row of rows) {
+    try {
+      entries.push(rowToEntry(row, browserKey, profile, hasCreation));
+    } catch (err) {
+      if (rowErrors.length < 5) {
+        rowErrors.push(`${profile}: skipped malformed cookie row: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+  return { entries, rowErrors };
+}
+
 export function countChromiumCookies(dbPath: string): number | null {
   try {
     return withSqliteCopy(dbPath, (db) => {
@@ -91,8 +107,7 @@ export async function countChromiumCookiesMatching(browser: BrowserDef, options:
       count += withSqliteCopy(dbPath, (db) => {
         if (!tableExists(db, "cookies")) return 0;
         const { rows, hasCreation } = queryRows(db);
-        return rows
-          .map((row) => rowToEntry(row, browser.key, profile, hasCreation))
+        return mapRowsSafe(rows, browser.key, profile, hasCreation).entries
           .filter((entry) => matchesFilters(entry, options)).length;
       });
     } catch (err) {
@@ -131,9 +146,19 @@ export async function extractChromiumCookies(
       pending = withSqliteCopy(dbPath, (db) => {
         if (!tableExists(db, "cookies")) return [];
         const { rows, hasCreation } = queryRows(db);
-        return rows
-          .map((row) => ({ entry: rowToEntry(row, browser.key, profile, hasCreation), encrypted: asBuffer(row["encrypted_value"]) }))
-          .filter(({ entry }) => matchesFilters(entry, options));
+        // Row-by-row with tolerance: one malformed row (unexpected types,
+        // schema drift) is skipped and reported — never fatal for the profile.
+        const out: { entry: CookieEntry; encrypted: Buffer }[] = [];
+        for (const row of rows) {
+          try {
+            const entry = rowToEntry(row, browser.key, profile, hasCreation);
+            if (!matchesFilters(entry, options)) continue;
+            out.push({ entry, encrypted: asBuffer(row["encrypted_value"]) });
+          } catch (err) {
+            errors.push(`${profile}: skipped malformed cookie row: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        return out;
       });
     } catch (err) {
       errors.push(`${profile}: failed to read cookie DB: ${err instanceof Error ? err.message : String(err)}`);

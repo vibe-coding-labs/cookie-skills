@@ -22,8 +22,8 @@ import { loadPolicy, savePolicy, createScopedToken, rotateScopedToken, removeSco
 import { AuditLog } from "./audit.ts";
 import { evaluateCheck } from "./sessioncheck.ts";
 import { scanLocalStorage } from "./localstorage.ts";
-import { addEntries, loadStore, saveStore, getStoreKey, encryptWithPassphrase, decryptWithPassphrase, type StoreEntry, type EncryptedFile } from "./portablestore.ts";
-import { loadConfig, saveConfig, addJob, removeJob, startScheduler } from "./keepalive.ts";
+import { importEntries, loadStore, saveStore, getStoreKey, listStores, storeFilePath, encryptWithPassphrase, decryptWithPassphrase, type StoreEntry, type EncryptedFile } from "./portablestore.ts";
+import { loadConfig, saveConfig, addJob, removeJob, startScheduler, loadHistory, type KeepaliveAlertConfig } from "./keepalive.ts";
 import { installService, uninstallService } from "./launchd.ts";
 import { startMcpServer } from "./mcp.ts";
 import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
@@ -84,6 +84,8 @@ interface CliArgs {
   auditTokenName: string | null;
   since: string | null;
   version: boolean;
+  mergeMode: "skip" | "replace";
+  store: string | null;
 }
 
 const USAGE = `read-cookies — use cookies stored by local browsers on this Mac (for AI agents)
@@ -168,6 +170,10 @@ Options (export/import):
   --domains <a,b>        scope (export)
   --passphrase <p>       encrypt the portable export (AES-256-GCM + scrypt)
   --output <file>        export/import file (default: read-cookies-export.json)
+  --merge <mode>         import conflict policy: skip (default — existing wins)
+                         | replace (imported wins)
+  --store <name>         operate on a named store (store.<name>.json); the
+                         default store is the daemon's injection source
   export requires --confirm (it moves credentials)
 
 Options (policy):
@@ -185,7 +191,8 @@ Options (audit / keepalive / services):
   audit verify        walk the tamper-evidence hash chain; exit 1 on tampering
   audit clear
   keepalive add --url <u> --name <n> --interval <min> [--indicator <text>]
-  keepalive list | keepalive remove --name <name>
+  keepalive list | history [--job <n>] | keepalive remove --name <name>
+  keepalive alert url <webhook> | command <argv> | every <n> | clear
   install-service --service-port <n> | uninstall-service
 
 Other:
@@ -252,7 +259,9 @@ function parseArgs(argv: string[]): CliArgs {
     auditTokenName: null,
     since: null,
     version: false,
-  follow: false,
+    mergeMode: "skip",
+    store: null,
+    follow: false,
   maxRedirects: 5,
   timeoutSec: 30,
   output: null,
@@ -341,6 +350,15 @@ function parseArgs(argv: string[]): CliArgs {
       case "--version":
       case "-v":
         args.version = true;
+        break;
+      case "--merge": {
+        const v = next();
+        if (v !== "skip" && v !== "replace") throw new UsageError("--merge expects skip|replace (default skip)");
+        args.mergeMode = v;
+        break;
+      }
+      case "--store":
+        args.store = next();
         break;
       case "--limit": {
         const n = Number(next());
@@ -983,17 +1001,22 @@ function runImport(args: CliArgs): number {
   } else {
     raw = parsed as typeof raw;
   }
-  let added = 0;
+  const storeFile = storeFilePath(args.store ?? undefined);
   const now = new Date().toISOString();
-  for (const e of raw) {
-    added += addEntries([{
-      host: e.host, name: e.name, value: e.value, path: e.path,
-      secure: e.secure, httpOnly: e.httpOnly, expiresAt: e.expiresAt,
-      importedFrom: e.importedFrom, importedAt: now,
-    }]);
-  }
-  process.stdout.write(JSON.stringify({ imported: added, store: "encrypted at rest (AES-256-GCM)" }) + "\n");
-  new AuditLog().write({ event: "import", detail: `${added} cookies -> portable store` });
+  const incoming: StoreEntry[] = raw.map((e) => ({
+    host: e.host, name: e.name, value: e.value, path: e.path,
+    secure: e.secure, httpOnly: e.httpOnly, expiresAt: e.expiresAt,
+    importedFrom: e.importedFrom, importedAt: now,
+  }));
+  const { added, replaced, skipped } = importEntries(incoming, { file: storeFile, mode: args.mergeMode });
+  process.stdout.write(JSON.stringify({
+    imported: added, replaced, skipped,
+    mode: args.mergeMode,
+    store: args.store === null || args.store === "" || args.store === "default"
+      ? "default (encrypted at rest, AES-256-GCM)"
+      : `${args.store} (encrypted at rest, AES-256-GCM)`,
+  }) + "\n");
+  new AuditLog().write({ event: "import", detail: `mode=${args.mergeMode} added=${added} replaced=${replaced} skipped=${skipped} store=${args.store ?? "default"}` });
   return 0;
 }
 
@@ -1023,8 +1046,39 @@ function runKeepalive(args: CliArgs): number {
     case "list":
       process.stdout.write(JSON.stringify(config.jobs, null, 2) + "\n");
       return 0;
+    case "history": {
+      const history = loadHistory();
+      const jobName = args.jobName;
+      const filtered = jobName !== null
+        ? { [jobName]: history[jobName] ?? [] }
+        : Object.fromEntries(Object.entries(history).map(([k, v]) => [k, v.slice(-args.limit)]));
+      process.stdout.write(JSON.stringify(filtered, null, 2) + "\n");
+      return 0;
+    }
+    case "alert": {
+      const sub = positionalArg(2);
+      if (sub === "url") {
+        const url = positionalArg(3);
+        config = { ...config, alert: { ...(config.alert ?? {}), url } };
+      } else if (sub === "command") {
+        const command = positionalArg(3).split(/\s+/).filter((x) => x !== "");
+        config = { ...config, alert: { ...(config.alert ?? {}), command } };
+      } else if (sub === "every") {
+        const every = Number(positionalArg(3));
+        if (!Number.isInteger(every) || every <= 0) throw new UsageError("keepalive alert every expects a positive integer");
+        config = { ...config, alert: { ...(config.alert ?? {}), alertEvery: every } };
+      } else if (sub === "clear") {
+        config = { ...config, alert: undefined };
+      } else {
+        throw new UsageError("keepalive alert url <url> | command <argv> | every <n> | clear");
+      }
+      saveConfig(config, file);
+      const alert: KeepaliveAlertConfig | undefined = config.alert;
+      process.stdout.write(JSON.stringify({ alert: alert ?? null, note: "failures page the hook on ok->fail transition and every alertEvery-th consecutive failure" }) + "\n");
+      return 0;
+    }
     default:
-      throw new UsageError("keepalive add|remove|list");
+      throw new UsageError("keepalive add|remove|list|history|alert");
   }
   saveConfig(config, file);
   process.stdout.write(JSON.stringify(config.jobs, null, 2) + "\n");
@@ -1043,8 +1097,9 @@ function runStatus(): number {
     policy: localPolicy(),
     policyFile: process.env.READ_COOKIES_POLICY_FILE ?? "~/.read-cookies/policy.json (defaults: allow-all)",
     auditChain: new AuditLog().verify(),
-    portableStoreEntries: loadStore().length,
+    portableStores: listStores().map((st) => ({ name: st.name, entries: loadStore(st.file).length })),
     keepaliveJobs: loadConfig().jobs.length,
+    keepaliveHistory: Object.fromEntries(Object.entries(loadHistory()).map(([k, v]) => [k, { runs: v.length, last: v[v.length - 1] ?? null }])),
   }, null, 2) + "\n");
   return 0;
 }

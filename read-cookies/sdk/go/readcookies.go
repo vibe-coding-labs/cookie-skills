@@ -32,6 +32,9 @@ type Client struct {
 // NewClient reads the bearer token from the default token file.
 func NewClient() (*Client, error) {
 	path := defaultTokenFile
+	if v := os.Getenv("READ_COOKIES_TOKEN_FILE"); v != "" {
+		path = v
+	}
 	if strings.HasPrefix(path, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -43,9 +46,17 @@ func NewClient() (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read token file: %w (start the daemon with `node src/cli.ts serve`)", err)
 	}
+	token := strings.TrimSpace(string(raw))
+	if v := os.Getenv("READ_COOKIES_TOKEN"); v != "" {
+		token = v
+	}
+	baseURL := defaultBaseURL
+	if v := os.Getenv("READ_COOKIES_BASE_URL"); v != "" {
+		baseURL = v
+	}
 	return &Client{
-		BaseURL:    defaultBaseURL,
-		Token:      strings.TrimSpace(string(raw)),
+		BaseURL:    baseURL,
+		Token:      token,
 		HTTPClient: &http.Client{Timeout: 2 * time.Minute},
 	}, nil
 }

@@ -25,6 +25,10 @@ const TOKEN = existsSync(DEFAULT_TOKEN_FILE) ? readFileSync(DEFAULT_TOKEN_FILE, 
                                              : "verify-token-0123456789abcdef";
 
 const has = (cmd) => { try { execSync(`${cmd} --version >/dev/null 2>&1`); return true; } catch { return false; } };
+// tclsh has no --version flag (it would open a REPL); probe with a one-liner.
+const hasTclsh = () => { try { execSync(`echo 'exit 0' | tclsh 2>/dev/null`); return true; } catch { return false; } };
+// go's flag is `go version`, not `go --version`.
+const hasGo = () => { try { execSync(`go version >/dev/null 2>&1`); return true; } catch { return false; } };
 
 const validates = {
   injected: (out, injected) => injected && out.includes("OK"),
@@ -63,6 +67,7 @@ const CASES = [
       `my $c = ReadCookiesClient->new(base_url => ${JSON.stringify(base)}, token => ${JSON.stringify(token)}); ` +
       `my $r = $c->request({ url => ${JSON.stringify(up + "/probe")} }); ` +
       `print "OK $r->{status} ", scalar(@{ $r->{cookiesInjected} }), "\n";`] },
+
   { id: "bash", validate: validates.countBody, check: has("bash"), run: (base, token, up) => [
       "bash", "-c",
       `curl -s -X POST ${base}/v1/cookies/count -H "content-type: application/json" ` +
@@ -106,6 +111,19 @@ EOT
       `set -e; T=${tmp}/cpp; mkdir -p $T; ` +
       `c++ -std=c++17 ${join(SDK_DIR, "cpp", "read_cookies_client.cpp")} -o $T/rcc && ` +
       `READ_COOKIES_TOKEN=${token} READ_COOKIES_BASE_URL=${base} $T/rcc`] },
+  { id: "go", check: hasGo, run: (base, token, tmp) => [
+      "bash", "-c",
+      `set -e; cd ${tmp}; ` +
+      `READ_COOKIES_TOKEN=${token} READ_COOKIES_BASE_URL=${base} go run ${join(SDK_DIR, "go", "readcookies.go")} --domain 127.0.0.1`] },
+  { id: "tcl", check: hasTclsh, run: (base, token, tmp) => {
+      const script = join(tmp, "main.tcl");
+      writeFileSync(script,
+        `source ${JSON.stringify(join(SDK_DIR, "tcl", "read_cookies_client.tcl"))}\n` +
+        `set c [ReadCookiesClient::new]\n` +
+        `puts [ReadCookiesClient::count $c {browser chrome}]\n`);
+      return ["bash", "-c",
+        `READ_COOKIES_TOKEN=${token} READ_COOKIES_BASE_URL=${base} tclsh ${JSON.stringify(script)}`];
+    } },
 ];
 
 // Synthetic upstream: records the cookie header, returns a fixed JSON body.

@@ -35,6 +35,20 @@ export function tableExists(db: DatabaseSync, table: string): boolean {
 }
 
 /**
+ * Column names of a table via PRAGMA table_info. Browser schema versions drift
+ * (Firefox added/renamed columns over the years); readers select only the
+ * columns that actually exist instead of failing the whole profile.
+ */
+export function pragmaTableColumns(db: DatabaseSync, table: string): string[] {
+  try {
+    const rows = db.prepare(`PRAGMA table_info(${JSON.stringify(table).slice(1, -1)})`).all() as { name?: unknown }[];
+    return rows.map((r) => (typeof r.name === "string" ? r.name : "")).filter((n) => n !== "");
+  } catch {
+    return [];
+  }
+}
+
+/**
  * prepare() with big integers enabled: Chromium cookie timestamps (~1.3e16 µs)
  * exceed Number.MAX_SAFE_INTEGER, and node:sqlite throws on such columns by
  * default. Callers convert bigint values in their mappers.

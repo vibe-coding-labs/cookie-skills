@@ -4,19 +4,33 @@
  * HackBrowserData's firefox extractor. Only the DB is copied to beat file
  * locks while Firefox is running.
  */
+import type { DatabaseSync } from "node:sqlite";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { CookieEntry, ExtractOptions } from "./types.ts";
 import type { BrowserDef } from "./browsers.ts";
 import { firefoxMicrosToIso, firefoxSecondsToIso } from "./time.ts";
-import { withSqliteCopy, tableExists, prepareBigInt, asInt, asString } from "./sqlite.ts";
+import { withSqliteCopy, tableExists, prepareBigInt, pragmaTableColumns, asInt, asString } from "./sqlite.ts";
 import { matchesFilters, applyLimit } from "./filter.ts";
 
-const FIREFOX_COOKIE_QUERY = `SELECT name, value, host, path,
-  creationTime, expiry, isSecure, isHttpOnly, sameSite FROM moz_cookies`;
+/** All cookie columns the reader understands; missing ones degrade to defaults. */
+const FIREFOX_COOKIE_COLUMNS = ["name", "value", "host", "path", "creationTime", "expiry", "isSecure", "isHttpOnly", "sameSite"] as const;
 
 interface RawRow {
   [column: string]: unknown;
+}
+
+/**
+ * Schema drift tolerance: old Firefox profiles lack sameSite/creationTime, and
+ * who knows what future versions drop. Select the intersection of wanted and
+ * existing columns instead of failing the whole profile.
+ */
+function queryRows(db: DatabaseSync): RawRow[] {
+  const present = new Set(pragmaTableColumns(db, "moz_cookies"));
+  const columns = FIREFOX_COOKIE_COLUMNS.filter((c) => present.has(c));
+  if (columns.length === 0) return [];
+  const sql = `SELECT ${columns.join(", ")} FROM moz_cookies`;
+  return prepareBigInt(db, sql).all() as RawRow[];
 }
 
 function sameSiteName(code: number): CookieEntry["sameSite"] {
@@ -66,6 +80,25 @@ export function countFirefoxCookies(dbPath: string): number | null {
   }
 }
 
+function rowToEntry(row: RawRow, browserKey: string, profile: string): CookieEntry {
+  const expiresAt = firefoxSecondsToIso(asInt(row["expiry"]));
+  return {
+    browser: browserKey,
+    profile,
+    host: asString(row["host"]),
+    name: asString(row["name"]),
+    value: asString(row["value"]),
+    path: asString(row["path"]),
+    secure: asInt(row["isSecure"]) !== 0,
+    httpOnly: asInt(row["isHttpOnly"]) !== 0,
+    // A missing column (old schema) must read as "unspecified", not as code 0 ("none").
+    sameSite: row["sameSite"] === undefined ? "unspecified" : sameSiteName(asInt(row["sameSite"])),
+    createdAt: row["creationTime"] === undefined ? null : firefoxMicrosToIso(asInt(row["creationTime"])),
+    expiresAt,
+    session: expiresAt === null,
+  };
+}
+
 export function extractFirefoxCookies(browser: BrowserDef, options: ExtractOptions): { cookies: CookieEntry[]; errors: string[] } {
   const cookies: CookieEntry[] = [];
   const errors: string[] = [];
@@ -74,24 +107,14 @@ export function extractFirefoxCookies(browser: BrowserDef, options: ExtractOptio
     try {
       const profileCookies = withSqliteCopy(dbPath, (db) => {
         if (!tableExists(db, "moz_cookies")) return [];
-        const rows = prepareBigInt(db, FIREFOX_COOKIE_QUERY).all() as RawRow[];
+        const rows = queryRows(db);
         const entries: CookieEntry[] = [];
         for (const row of rows) {
-          const expiresAt = firefoxSecondsToIso(asInt(row["expiry"]));
-          entries.push({
-            browser: browser.key,
-            profile,
-            host: asString(row["host"]),
-            name: asString(row["name"]),
-            value: asString(row["value"]),
-            path: asString(row["path"]),
-            secure: asInt(row["isSecure"]) !== 0,
-            httpOnly: asInt(row["isHttpOnly"]) !== 0,
-            sameSite: sameSiteName(asInt(row["sameSite"])),
-            createdAt: firefoxMicrosToIso(asInt(row["creationTime"])),
-            expiresAt,
-            session: expiresAt === null,
-          });
+          try {
+            entries.push(rowToEntry(row, browser.key, profile));
+          } catch (err) {
+            errors.push(`${profile}: skipped malformed cookie row: ${err instanceof Error ? err.message : String(err)}`);
+          }
         }
         return entries.filter((entry) => matchesFilters(entry, options));
       });
