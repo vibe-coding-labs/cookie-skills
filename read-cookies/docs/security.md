@@ -90,7 +90,11 @@ counts), proxied requests (request/check — CLI direct calls are audited
 identically and marked tokenFp=local-cli), localStorage key listings
 (keys_read), counts, denials (policy_deny / rate_limited /
 budget_exhausted / cookie_cap), exports and reveals. The audit stores no
-cookie names or values and strips query strings by construction.
+cookie names or values and strips query strings by construction. The
+optional DuckDB analytics copy (`audit sync` → `audit.duckdb` in the
+workspace) mirrors the same sanitized fields only — the hash of each record
+is the primary key, and the JSONL trail remains the tamper-evident source
+of truth.
 
 Every credential-touching operation appends a JSONL event (token fingerprint,
 host, path, counts, redaction count, request id). The audit layer strips query

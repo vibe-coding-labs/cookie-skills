@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CookieEntry } from "./types.ts";
+import { workspaceLayout, workspaceRoot } from "./workspace.ts";
 
 export interface SnapshotCookie {
   /** host as stored, e.g. ".github.com" */
@@ -42,8 +43,8 @@ export interface SnapshotDiff {
 }
 
 /** Default snapshots file lives next to the main store. */
-export function defaultSnapshotsFile(home: string = process.env.READ_COOKIES_HOME ?? `${process.env.HOME}/.read-cookies`): string {
-  return join(home, "snapshots.json");
+export function defaultSnapshotsFile(home: string = workspaceRoot()): string {
+  return home === workspaceRoot() ? workspaceLayout().snapshots : join(home, "snapshots.json");
 }
 
 /** sha256 first 16 hex of a cookie value. Values never enter the snapshot. */

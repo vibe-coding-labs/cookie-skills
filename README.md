@@ -34,7 +34,7 @@ claude plugin install read-cookies@cookie-skills
 
 The `read-cookies` skill is then available in Claude Code (namespaced `/read-cookies:read-cookies`), pointing the agent at the local CLI — no copy-pasting docs.
 
-**Manual (any agent):** clone this repo and call the zero-dependency CLI directly — nothing to install beyond Node ≥ 22.18:
+**Manual (any agent):** clone this repo and call the CLI directly — nothing to install beyond Node ≥ 22.18 (DuckDB analytics for the audit trail is an optional add-on):
 
 ```bash
 git clone https://github.com/vibe-coding-labs/cookie-skills.git
@@ -58,7 +58,7 @@ node src/cli.ts send --url https://api.github.com/user
 | | |
 |---|---|
 | **Browser coverage** | 11 Chromium-based browsers (Chrome / Chrome Beta / Edge / Brave / Chromium / Arc / Opera / OperaGX / Vivaldi / Yandex / CocCoc, keychain decryption) + Firefox (plaintext) + Safari (`binarycookies` parsing) — 13 in total |
-| **Zero runtime dependencies** | Node ≥ 22.18 built-ins only (`node:sqlite` / `node:crypto` / `node:http`); `node src/cli.ts` runs as-is, no `npm install` |
+| **Zero required dependencies** | Cookie reading/injection uses Node ≥ 22.18 built-ins only (`node:sqlite` / `node:crypto` / `node:http`); the optional DuckDB analytics copy of the audit trail needs `npm install` (see `storage status`) |
 | **SDKs for 100 languages** | `sdk/` ships 59 native-HTTP + 41 curl-fallback clients, all standard-library only, for talking to the resident API; 8 of them verified against a real daemon on this machine |
 | **Two form factors** | `send` for one-shot proxied requests; `serve` for a resident local HTTP API callable from any language, plus an MCP server so MCP-native agents need zero code |
 | **Credential governance** | Domain policies, scoped tokens, audit log, session check, localStorage credential injection, encrypted portable credential store, session keepalive |

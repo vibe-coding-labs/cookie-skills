@@ -89,10 +89,9 @@ export interface ChainVerdict {
   reason?: string;
 }
 
-export const DEFAULT_AUDIT_FILE = join(
-  process.env.READ_COOKIES_HOME ?? `${process.env.HOME}/.read-cookies`,
-  "audit.log",
-);
+import { workspaceLayout } from "./workspace.ts";
+import { toCsv } from "./csv.ts";
+export const DEFAULT_AUDIT_FILE = workspaceLayout().auditLog;
 const DEFAULT_MAX_BYTES = 5 << 20;
 
 /** Strip query/hash from a URL string; never throws on malformed input. */
@@ -260,6 +259,11 @@ export class AuditLog {
     return this.allLines().slice(-limit).map(parseLine);
   }
 
+  /** Every parsed event, oldest first — used by the DuckDB sync layer. */
+  all(): AuditEvent[] {
+    return this.allLines().map(parseLine);
+  }
+
   /**
    * Walk the full hash chain (oldest → newest) and report the first link that
    * does not verify — i.e. any record modified, or removed without rewriting
@@ -329,4 +333,64 @@ export function auditRequest(
     reqId: data.reqId,
     elapsedMs: data.elapsedMs,
   });
+}
+
+
+// ---------- export & query-construction surface (moved here from cli.ts) ----------
+
+export const AUDIT_CSV_COLUMNS = ["ts", "event", "host", "path", "method", "status", "cookieCount", "setCookieCount", "redactions", "tokenName", "reqId", "detail"] as const;
+
+/** RFC 4180 CSV of sanitized audit fields only. */
+export function auditEventsToCsv(events: AuditEvent[]): string {
+  const rows = events.map((e) => {
+    const rec = e as unknown as Record<string, unknown>;
+    return AUDIT_CSV_COLUMNS.map((c) => (rec[c] === undefined || rec[c] === null ? "" : String(rec[c])));
+  });
+  return toCsv([AUDIT_CSV_COLUMNS, ...rows]);
+}
+
+export interface AuditQueryOptions {
+  event?: string;
+  host?: string;
+  tokenName?: string;
+  /** ISO timestamp or an already-resolved one; relative "24h" forms are the CLI adapter's job */
+  since?: string;
+  until?: string;
+  method?: string;
+  /** "4xx" status class or a numeric status code */
+  status?: string;
+  redactionsMin?: number;
+  detail?: string;
+  limit?: number;
+}
+
+/**
+ * Build an AuditFilter from language-neutral query options — the shared
+ * shape used by the CLI, the HTTP API and tooling. Status accepts either a
+ * class ("4xx") or an exact code; both bounds are set for exact codes.
+ */
+export function auditFilterFromOptions(o: AuditQueryOptions): AuditFilter {
+  const filter: AuditFilter = {
+    event: o.event,
+    host: o.host,
+    tokenName: o.tokenName,
+    since: o.since,
+    until: o.until,
+    method: o.method,
+    detailContains: o.detail,
+    limit: o.limit,
+  };
+  if (o.status !== undefined && o.status !== "") {
+    const cls = /^(\d)xx$/i.exec(o.status);
+    if (cls !== null && cls[1] !== undefined) {
+      filter.statusClass = cls[1] + "xx";
+    } else {
+      const n = Number(o.status);
+      if (!Number.isInteger(n)) throw new Error('status expects "4xx" or a numeric status');
+      filter.statusMin = n;
+      filter.statusMax = n;
+    }
+  }
+  if (o.redactionsMin !== undefined) filter.redactionsMin = o.redactionsMin;
+  return filter;
 }

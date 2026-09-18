@@ -37,6 +37,7 @@ import { Metrics } from "./metrics.ts";
 import { createStderrLogger, writeLog, type Logger } from "./structlog.ts";
 import { storeEntriesAsCookieEntries, storeFilePath } from "./portablestore.ts";
 import type { CookieEntry } from "./types.ts";
+import { workspaceLayout } from "./workspace.ts";
 
 /**
  * Per-request gather wrapper enforcing a scoped token's cookie quantity
@@ -64,7 +65,7 @@ function withCookieControls(base: CookieGatherer, policy: Policy, entry: TokenEn
 }
 
 export const DEFAULT_PORT = 7666;
-export const DEFAULT_TOKEN_FILE = join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "token");
+export const DEFAULT_TOKEN_FILE = workspaceLayout().token;
 const MAX_BODY_BYTES = 10 << 20;
 
 export interface ServerOptions {

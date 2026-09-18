@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { executeProxiedRequest, type ProxyResponse } from "./httpproxy.ts";
 import { evaluateCheck, type CheckRules, type CheckResult } from "./sessioncheck.ts";
+import { workspaceLayout } from "./workspace.ts";
 
 export interface KeepaliveJob {
   name: string;
@@ -61,8 +62,8 @@ export interface KeepaliveHistoryEntry {
   alertError?: string;
 }
 
-export const DEFAULT_KEEPALIVE_FILE = join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "keepalive.json");
-export const DEFAULT_KEEPALIVE_HISTORY_FILE = join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "keepalive-history.json");
+export const DEFAULT_KEEPALIVE_FILE = workspaceLayout().keepaliveJobs;
+export const DEFAULT_KEEPALIVE_HISTORY_FILE = workspaceLayout().keepaliveHistory;
 /** Ring-buffer length per job. */
 export const HISTORY_CAP = 50;
 

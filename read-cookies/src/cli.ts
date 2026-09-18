@@ -37,6 +37,8 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSyn
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { workspaceLayout, workspaceRoot, ensureWorkspace, storageStatus } from "./workspace.ts";
+import { isDuckDbAvailable, DuckAuditStore } from "./auditstore.ts";
 
 interface CliArgs {
   command: string;
@@ -136,7 +138,11 @@ Commands:
             the USER runs "authorize approve <agent> --days 7|30" which mints a
             credential that expires; after expiry the flow repeats
   snapshot  save|list|show|diff cookie-session snapshots (values hashed, never stored)
-  audit     show|query|report|verify|clear the audit log (tamper-evident hash chain)
+  audit     show|query|stats|report|verify|sync|clear the audit log
+            (tamper-evident hash chain; sync mirrors it into the workspace
+            DuckDB database for analytical queries)
+  storage   show the workspace layout (~/.read-cookies): every file, its
+            size, and whether the optional DuckDB driver is available
   keys      list localStorage credential key names for an origin (no values)
   export    write cookies to a portable file (--passphrase to encrypt)
   import    import a portable export into the encrypted local store
@@ -479,6 +485,14 @@ function parseArgs(argv: string[]): CliArgs {
         args.groupBy = v;
         break;
       }
+      case "--by": {
+        const v = next();
+        if (!["event", "host", "tokenName", "method", "status"].includes(v)) {
+          throw new UsageError("--by expects event|host|tokenName|method|status");
+        }
+        args.groupBy = v;
+        break;
+      }
       case "--snapshots":
         args.snapshotsFile = next();
         break;
@@ -513,6 +527,14 @@ function parseArgs(argv: string[]): CliArgs {
         const v = next();
         if (!["event", "host", "tokenName", "method", "status"].includes(v)) {
           throw new UsageError("--group-by expects event|host|tokenName|method|status");
+        }
+        args.groupBy = v;
+        break;
+      }
+      case "--by": {
+        const v = next();
+        if (!["event", "host", "tokenName", "method", "status"].includes(v)) {
+          throw new UsageError("--by expects event|host|tokenName|method|status");
         }
         args.groupBy = v;
         break;
@@ -705,7 +727,7 @@ function parseArgs(argv: string[]): CliArgs {
       throw new UsageError("missing command (run with --help for the list)");
     }
     const cmd = positional[0] ?? "";
-    const KNOWN = ["list", "cookies", "send", "serve", "check", "status", "stop", "store", "snapshot", "authorize",
+    const KNOWN = ["list", "cookies", "send", "serve", "check", "status", "stop", "store", "snapshot", "authorize", "storage",
       "policy", "audit", "keys", "export", "import", "keepalive", "install-service", "uninstall-service", "mcp"];
     if (!KNOWN.includes(cmd)) {
       throw new UsageError(`unknown command "${cmd}" (expected: ${KNOWN.join(" | ")})`);
@@ -986,7 +1008,7 @@ async function runSend(args: CliArgs): Promise<number> {
 
 // ============ credential platform commands ============
 
-const PID_FILE = existsSync("/Users/x") ? "" : join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "daemon.json");
+const PID_FILE = workspaceLayout().daemonPid;
 
 function readPid(): { pid: number; port: number; startedAt: string } | null {
   if (!existsSync(PID_FILE)) return null;
@@ -1171,6 +1193,15 @@ function positionalArg(index: number): string {
   return v;
 }
 
+/** Workspace/storage introspection: what lives where, how big, DuckDB state. */
+async function runStorage(_args: CliArgs): Promise<number> {
+  const duckdb = await isDuckDbAvailable();
+  ensureWorkspace();
+  const st = storageStatus(workspaceRoot(), duckdb);
+  process.stdout.write(JSON.stringify(st, null, 2) + "\n");
+  return 0;
+}
+
 /**
  * Agent authorization flow: request (agent) -> approve (user, mints the
  * TTL credential) -> status/revoke. See src/authorize.ts for semantics.
@@ -1327,9 +1358,47 @@ function runSnapshot(args: CliArgs): number {
   throw new UsageError("snapshot save <label> [--snapshot-domain d] | list | show <id|label> | diff <a> <b>");
 }
 
-function runAudit(args: CliArgs): number {
+async function runAudit(args: CliArgs): Promise<number> {
   const log = new AuditLog();
   const sub = positionalArg(1);
+  if (sub === "sync") {
+    if (!(await isDuckDbAvailable())) {
+      process.stderr.write("DuckDB driver not installed — the analytics copy needs the optional dependency:\n  npm install @duckdb/node-api\nThe JSONL audit trail keeps working without it.\n");
+      return 1;
+    }
+    const layout = workspaceLayout();
+    const store = await DuckAuditStore.open(layout.auditDuckdb);
+    try {
+      const r = await store.sync(log.all());
+      const stored = await store.count();
+      process.stdout.write(JSON.stringify({ ...r, stored, file: layout.auditDuckdb }) + "\n");
+    } finally {
+      store.closeSync();
+    }
+    return 0;
+  }
+  if (sub === "stats") {
+    const by = args.groupBy ?? "event";
+    if (!["event", "host", "method", "status"].includes(by)) throw new UsageError("audit stats --by expects event|host|method|status");
+    const filter = auditFilterFrom(args);
+    if (await isDuckDbAvailable()) {
+      const layout = workspaceLayout();
+      if (existsSync(layout.auditDuckdb)) {
+        const store = await DuckAuditStore.open(layout.auditDuckdb);
+        try {
+          const groups = await store.aggregate(by as "event" | "host" | "method" | "status", filter);
+          const total = groups.reduce((n, g) => n + g.count, 0);
+          process.stdout.write(JSON.stringify({ by, source: "duckdb", total, groups }, null, 2) + "\n");
+        } finally {
+          store.closeSync();
+        }
+        return 0;
+      }
+    }
+    const { groups, total } = log.groupBy(by as "event" | "host" | "tokenName" | "method" | "status", filter);
+    process.stdout.write(JSON.stringify({ by, source: "jsonl", total, groups }, null, 2) + "\n");
+    return 0;
+  }
   if (sub === "clear") {
     log.clear();
     process.stdout.write("audit log cleared\n");
@@ -1363,7 +1432,7 @@ function runAudit(args: CliArgs): number {
       return 0;
     }
     if (args.exportFile !== null) {
-      const csv = eventsToCsv(events);
+      const csv = auditEventsToCsv(events);
       writeFileSync(args.exportFile, csv, { mode: 0o600 });
       process.stdout.write(JSON.stringify({ exported: events.length, file: args.exportFile, format: "csv", note: "sanitized fields only — the audit layer never stored values" }) + "\n");
       return 0;
@@ -1378,40 +1447,24 @@ function auditFilterFrom(args: CliArgs): import("./audit.ts").AuditFilter {
   const since = args.since !== null
     ? (/^\d+[smhd]$/.test(args.since) ? new Date(Date.now() - parseDuration(args.since)).toISOString() : args.since)
     : undefined;
-  const filter: import("./audit.ts").AuditFilter = {
+  return auditFilterFromOptions({
     event: args.auditEvent ?? undefined,
     host: args.auditHost ?? undefined,
     tokenName: args.auditTokenName ?? undefined,
     since,
     until: args.until ?? undefined,
     method: args.auditMethod ?? undefined,
-    detailContains: args.detail ?? undefined,
+    status: args.status ?? undefined,
+    redactionsMin: args.redactionsMin ?? undefined,
+    detail: args.detail ?? undefined,
     limit: args.limit,
-  };
-  if (args.status !== null) {
-    const cls = /^(\d)xx$/i.exec(args.status);
-    if (cls !== null && cls[1] !== undefined) filter.statusClass = cls[1] + "xx";
-    else {
-      const n = Number(args.status);
-      if (!Number.isInteger(n)) throw new UsageError('--status expects "4xx" or a numeric status');
-      filter.statusMin = n;
-      filter.statusMax = n;
-    }
-  }
-  if (args.redactionsMin !== null) filter.redactionsMin = args.redactionsMin;
-  return filter;
-}
-
-const CSV_COLUMNS = ["ts", "event", "host", "path", "method", "status", "cookieCount", "setCookieCount", "redactions", "tokenName", "reqId", "detail"] as const;
-
-/** RFC 4180 CSV with sanitized audit fields only. */
-export function eventsToCsv(events: import("./audit.ts").AuditEvent[]): string {
-  const rows = events.map((e) => {
-    const rec = e as unknown as Record<string, unknown>;
-    return CSV_COLUMNS.map((c) => (rec[c] === undefined || rec[c] === null ? "" : String(rec[c])));
   });
-  return toCsv([CSV_COLUMNS, ...rows]);
 }
+
+// Audit CSV/filter builders live in the audit module now; re-exported here
+// for backwards compatibility (tests and tooling import them from cli).
+export { auditEventsToCsv as eventsToCsv, AUDIT_CSV_COLUMNS as CSV_COLUMNS, auditFilterFromOptions } from "./audit.ts";
+import { auditEventsToCsv, auditFilterFromOptions } from "./audit.ts";
 
 async function runCheck(args: CliArgs): Promise<number> {
   if (args.url === "") throw new UsageError("check requires --url <url>");
@@ -1758,9 +1811,10 @@ async function main(): Promise<number> {
     if (args.command === "stop") return runStop();
     if (args.command === "policy") return runPolicy(args);
     if (args.command === "store") return runStore(args);
-    if (args.command === "audit") return runAudit(args);
+    if (args.command === "audit") return await runAudit(args);
     if (args.command === "snapshot") return runSnapshot(args);
     if (args.command === "authorize") return await runAuthorize(args);
+    if (args.command === "storage") return await runStorage(args);
     if (args.command === "keys") return runKeys(args);
     if (args.command === "export") return await runExport(args);
     if (args.command === "import") return runImport(args);

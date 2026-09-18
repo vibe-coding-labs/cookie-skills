@@ -90,6 +90,8 @@ node src/cli.ts audit query --status 5xx --since 24h --group-by host   # 组合�
 node src/cli.ts audit query --method POST --redactions-min 1 --export incidents.csv   # 导出 CSV（仅脱敏字段）
 node src/cli.ts audit report --format text                    # 审计汇总报告（Markdown；--format json 出机器可读）
 node src/cli.ts snapshot save before-cleanup --snapshot-domain github.com   # 会话快照（值只存 sha256 前 16 位）
+node src/cli.ts audit sync && node src/cli.ts audit stats --by host   # 审计镜像进 workspace DuckDB（可选依赖），SQL 聚合分析
+node src/cli.ts storage status               # workspace 布局：每个文件/大小/DuckDB 可用性
 node src/cli.ts snapshot diff before-cleanup after-cleanup    # 快照差异：added/removed/changed（值变更）/unchanged
 node src/cli.ts policy explain github.com /api/x --token-name ci   # 策略判定逐步追踪（dry-run，不含明文）
 node src/cli.ts check --url https://github.com/notifications --indicator github   # 会话存活三态判定
@@ -107,6 +109,7 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 - **Agent 授权流（默认关闭，凭证带 TTL）**：Agent 首次调用必然 401/403（401 文案直接指路授权流；过期 403 带 `hint` 指名重授权命令）→ Agent 跑 `authorize request <名字>`（只登记请求，零权限，带随机申请码）→ 用户跑 `authorize approve <名字> --days 7|30`：**先展示授予摘要（域名/天数/上限/申请码），必须键入 yes 才真正发凭证**（非交互会话拒绝执行，须显式 --yes；`--code` 可校验申请码防批错请求）→ 签发**有有效期的凭证**，明文只写进 `~/.read-cookies/agents/<名字>.token`（0600，Agent 用 `READ_COOKIES_TOKEN_FILE` 读取，不进聊天上下文）；**有效期内不再重复授权；一旦过期 daemon 403 token expired，必须重新 approve**（重签即吊销旧凭证）；`authorize revoke` 随时提前吊销；全程写审计（authorize_grant/revoke）；
 - **回环硬约束**：daemon 只允许绑定 127.0.0.1 / localhost / ::1，任何其他 host 在启动时直接抛错拒绝，listen 后还会二次校验实际绑定地址必须是回环——**不可能暴露到局域网**；
 - **Cookie 数量控制**：token 级 `--max-cookies`（超限 403 cookie_cap，不静默截断）+ `--cookie-names` 名单（过滤候选集），`policy defaults` 提供兜底，token 值优先；`adminCanProxy=false`（`policy admin-proxy off` / `policy lockdown`）把管理 token 限制在治理面，Agent 拿到 admin token 也注入不了任何 Cookie；
+- **Workspace 存储层**：`src/workspace.ts` 是所有落盘路径的唯一来源——用户主目录下的隐藏目录 `~/.read-cookies`（`READ_COOKIES_HOME` 可重定向）统一承载审计（JSONL 源 + audit.duckdb 分析副本）、policy/usage、加密凭证库、快照、agent 凭证、daemon pid 等；路径一律函数解析（绝不模块加载期冻结）；`storage status` 展示布局与 DuckDB 可用性；
 - **审计全覆盖**：授权 token 的**申请**（authorize_request：agent/域名/申请码）、授予/吊销/清理、每次 Cookie **读取**（cookie_read：browser/域名/数量，含 --count）、send/check 代理请求（CLI 与 daemon 同一审计，tokenFp=local-cli 标记本地直连）、localStorage key 列举（keys_read）、count（域名+数量）——不跑 daemon 也逃不掉审计；JSONL、5MB 轮转、0600，绝不记录 Cookie 名/值，URL query 强制剥除；sha256 哈希链防篡改（`audit verify`，支持多进程交错写入与分段重启）；`audit query` 支持组合条件（`--since/--until/--method/--status <N>|<Nxx>/--redactions-min/--detail/--token-name/--host`）、`--group-by event|host|tokenName|method|status` 分组统计、`--export <file>` 导出 RFC 风格 CSV（只含脱敏后的审计字段）；
 - **MCP**：`node src/cli.ts mcp` 提供三个工具（proxy_request/count/check），进程边界即授权，同样走策略与审计；
 - **便携库**：`store.json` AES-256-GCM 加密落盘，密钥优先存登录钥匙串（`security` 一次性授权）；export 需要 `--confirm`；import 支持 `--merge skip|replace` 冲突策略（默认 skip：已有条目不被导入覆盖）与 `--store <name>` 命名多库（`store.<name>.json`，`serve --store <name>` 可把命名库并入 daemon 注入池）；`store list` 清单、`store rotate-key` 换新 32 字节密钥并整体重加密（设置 READ_COOKIES_STORE_KEY 时拒绝执行）。

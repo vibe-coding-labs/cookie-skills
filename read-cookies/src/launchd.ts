@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { workspaceLayout } from "./workspace.ts";
 
 export const LAUNCH_AGENT_ID = "com.read-cookies.daemon";
 export function launchAgentPath(): string {
@@ -36,7 +37,7 @@ export function renderPlist(opts: { nodePath: string; skillDir: string; port: nu
   <key>ProcessType</key>
   <string>Background</string>
   <key>StandardErrorPath</key>
-  <string>${join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "daemon.stderr.log")}</string>
+  <string>${workspaceLayout().daemonStderr}</string>
 </dict>
 </plist>
 `;

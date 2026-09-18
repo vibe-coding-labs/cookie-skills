@@ -21,9 +21,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { workspaceLayout, workspaceRoot } from "./workspace.ts";
 
 export const DEFAULT_POLICY_DIR = join(homedir(), ".read-cookies");
-export const DEFAULT_POLICY_FILE = join(process.env.READ_COOKIES_HOME ?? DEFAULT_POLICY_DIR, "policy.json");
+export const DEFAULT_POLICY_FILE = workspaceLayout().policy;
 
 /** A host+path scoped routing rule; evaluated after host-level deny. */
 export interface PathRule {
@@ -452,7 +453,7 @@ export interface UsageFile {
 }
 
 const DEFAULT_USAGE_FILE = join(
-  process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"),
+  workspaceRoot(),
   "usage.json",
 );
 

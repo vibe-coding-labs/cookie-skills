@@ -15,6 +15,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync, chmodSync } from 
 import { homedir } from "node:os";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { workspaceLayout, workspaceRoot } from "./workspace.ts";
 
 export interface StoreEntry {
   host: string;
@@ -45,7 +46,7 @@ const KEYCHAIN_SERVICE = "read-cookies-store-key";
  * silently redirect reads/writes to the wrong home.
  */
 export function defaultStoreFile(): string {
-  return join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "store.json");
+  return workspaceLayout().store;
 }
 
 /** @deprecated snapshot at import time; prefer defaultStoreFile() */
@@ -64,12 +65,12 @@ export function storeFilePath(name?: StoreName): string {
   if (/[^A-Za-z0-9._-]/.test(clean)) {
     throw new Error(`invalid store name "${name}" (allowed: A-Za-z0-9._-)`);
   }
-  return join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), `store.${clean}.json`);
+  return workspaceLayout().namedStore(clean);
 }
 
 /** All stores present on disk: default first, then named ones alphabetically. */
 export function listStores(): { name: string; file: string }[] {
-  const dir = process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies");
+  const dir = workspaceRoot();
   const out: { name: string; file: string }[] = [];
   try {
     for (const f of readdirSync(dir)) {
@@ -88,7 +89,7 @@ function keychainAccount(): string {
 }
 
 function home(): string {
-  return process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies");
+  return workspaceRoot();
 }
 
 function runSecurity(args: string[]): string | null {

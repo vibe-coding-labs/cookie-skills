@@ -29,8 +29,9 @@ import {
   type TokenEntry,
 } from "./policy.ts";
 import { AuditLog } from "./audit.ts";
+import { workspaceRoot } from "./workspace.ts";
 
-export function authorizeHome(home: string = process.env.READ_COOKIES_HOME ?? `${process.env.HOME}/.read-cookies`): string {
+export function authorizeHome(home: string = workspaceRoot()): string {
   return home;
 }
 
