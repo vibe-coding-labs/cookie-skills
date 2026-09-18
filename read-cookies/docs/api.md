@@ -112,6 +112,8 @@ daemon 启动时读取 `~/.read-cookies/policy.json`（缺失 = 放行一切，�
 
 `~/.read-cookies/audit.log`（JSONL，5MB 轮转保留一代，0600）：每次凭证触碰记录时间、token 指纹（sha256 前 12 位）、token 名、**host + 路径（query 强制剥除）**、注入 Cookie 数、状态。绝不记录 Cookie 名/值。CLI：`audit show [--limit N] | audit clear`；`READ_COOKIES_DISABLE_AUDIT=1` 可关闭（不建议）。
 
+**覆盖范围（全量）**：授权 token 的申请（`authorize_request`：agent、申请域名、申请码——即使用户最终没批准也有记录）、授予/吊销/清理（`authorize_grant/authorize_revoke/authorize_prune`）、每次 Cookie 读取（`cookie_read`：browser、域名过滤、数量、countOnly，值永不落盘）、每次代理请求（daemon 的 `request` 与 CLI `send`/`check` 同格式，CLI 直连以 `tokenFp=local-cli` 标记）、localStorage key 列举（`keys_read`）、count（`count`：域名+数量）、拒绝类（`policy_deny`/`rate_limited`/`budget_exhausted`/`cookie_cap`）、导出与 reveal（`cookie-export`/`export`/`import`）、快照（`snapshot-save`）。
+
 **防篡改哈希链**：每条记录携带 `prev`（上一条哈希）与 `hash`（sha256），`audit verify` 从旧到新走链校验，任何中间记录被修改/删除/插入都会报出首个断链行号；链尾按每次写入重新探测，多个进程交错追加不会分叉，旧版本的无哈希记录作为链起点容忍。
 
 **审计报告**：`audit report`（CLI）与 `GET /v1/audit/report`（daemon，admin token）把过滤后的审计历史渲染成运营汇总——事件/状态类分布、Top 主机、token 使用、小时级时间线（>72 桶自动降为 6h/天粒度）、scrub 关闭清单与 5xx 明细；`--format text` 输出 Markdown，默认/`--format json` 输出同构 JSON。报告只含审计层已有字段，结构上不可能泄漏 Cookie 名/值。

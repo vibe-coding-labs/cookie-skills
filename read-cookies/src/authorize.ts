@@ -118,6 +118,12 @@ export function requestAuthorization(agent: string, domains: string[] = [], home
   const existing = entry !== undefined ? bindingOf(entry) : null;
   const code = randomBytes(3).toString("hex"); // 6 hex chars, enough to disambiguate
   writePending({ agent, code, domains, requestedAt: new Date().toISOString() }, home);
+  // The REQUEST itself is audited: the trail shows who asked for access,
+  // for which domains, and when — even when the user never approves.
+  new AuditLog({ file: join(home, "audit.log") }).write({
+    event: "authorize_request",
+    detail: `agent=${agent} domains=${domains.join(",") || "*"} code=${code}${existing !== null ? " (re-request after expiry)" : ""}`,
+  });
   return { status: existing !== null ? "expired" : "pending", code };
 }
 

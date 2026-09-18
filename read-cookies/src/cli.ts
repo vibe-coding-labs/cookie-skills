@@ -26,7 +26,7 @@ import { explainPolicy } from "./policyexplain.ts";
 import { requestAuthorization, approveAuthorization, authorizationStatus, listAuthorizations, revokeAuthorization, previewApproval, renderGrantSummary, pruneExpired } from "./authorize.ts";
 import { createInterface } from "node:readline/promises";
 import { storeEntriesAsCookieEntries } from "./portablestore.ts";
-import { AuditLog } from "./audit.ts";
+import { AuditLog, auditRequest } from "./audit.ts";
 import { evaluateCheck } from "./sessioncheck.ts";
 import { scanLocalStorage } from "./localstorage.ts";
 import { importEntries, loadStore, saveStore, getStoreKey, listStores, storeFilePath, rotateStoreKey, defaultStoreFile, encryptWithPassphrase, decryptWithPassphrase, type StoreEntry, type EncryptedFile } from "./portablestore.ts";
@@ -827,6 +827,16 @@ async function runCookies(args: CliArgs): Promise<CookieGroup[]> {
     }
     groups.push(group);
   }
+  // EVERY cookie read is audited — names/counts only, never values (the
+  // audit layer strips query strings and stores no cookie material by
+  // construction). --reveal keeps its own, louder event below.
+  {
+    const total = groups.reduce((n, g) => n + (g.count ?? g.cookies.length), 0);
+    new AuditLog().write({
+      event: "cookie_read",
+      detail: `browser=${args.browser} domains=${args.domains.join(",") || "*"} profiles=${args.profiles.join(",") || "*"} count=${total} countOnly=${args.countOnly} format=${args.format}`,
+    });
+  }
   if (revealValues && revealedCount > 0) {
     new AuditLog().write({
       event: "cookie-export",
@@ -951,17 +961,19 @@ async function localCredentialInjector(auth: NonNullable<ProxyRequestSpec["auth"
 
 async function runSend(args: CliArgs): Promise<number> {
   const response = await executeProxiedRequest(specFor(args), browserCookieGatherer, localCredentialInjector);
-  if (args.scrub === false) {
-    // The caller asked for a byte-faithful response; the opt-out must not be silent.
-    new AuditLog().write({
-      event: "request",
-      url: response.url,
-      method: args.method,
-      status: response.status,
-      cookieCount: response.cookiesInjected.reduce((n, s) => n + s.count, 0),
-      detail: "scrub=off",
-    });
-  }
+  // Every proxied request is audited — exactly like the daemon path — so
+  // bypassing the daemon does not bypass the audit trail.
+  auditRequest(new AuditLog(), {
+    tokenFp: "local-cli",
+    url: response.url,
+    method: args.method,
+    status: response.status,
+    cookieCount: response.cookiesInjected.reduce((n, s) => n + s.count, 0),
+    setCookieCount: response.setCookieCount,
+    elapsedMs: response.elapsedMs,
+    redactions: response.redactedOccurrences,
+    detail: args.scrub === false ? "scrub=off" : undefined,
+  });
   if (args.format === "text") {
     process.stdout.write(`${formatText(response)}\n`);
   } else {
@@ -1413,6 +1425,18 @@ async function runCheck(args: CliArgs): Promise<number> {
     followRedirects: true, redactResponse: true,
   });
   const result = evaluateCheck(response, rules);
+  auditRequest(new AuditLog(), {
+    tokenFp: "local-cli",
+    url: args.url,
+    method: "CHECK",
+    status: response.status,
+    cookieCount: response.cookiesInjected.reduce((n, s) => n + s.count, 0),
+    setCookieCount: response.setCookieCount,
+    elapsedMs: response.elapsedMs,
+    redactions: response.redactedOccurrences,
+    detail: `loggedIn=${String(result.loggedIn)}`,
+    event: "check",
+  });
   process.stdout.write(JSON.stringify(result, null, 2) + "\n");
   return result.loggedIn === false ? 1 : 0;
 }
@@ -1422,6 +1446,10 @@ function runKeys(args: CliArgs): number {
   const b = findBrowser(args.browser);
   if (b === undefined || b.kind !== "chromium") throw new UsageError("keys requires a Chromium-family --browser");
   const { keys, corruptBlocks, filesScanned } = scanLocalStorage(b.userDataDir, args.authOrigin);
+  new AuditLog().write({
+    event: "keys_read",
+    detail: `browser=${args.browser} origin=${args.authOrigin} keys=${keys.length} corruptBlocks=${corruptBlocks}`,
+  });
   const out = args.redact
     ? keys.map((k) => ({ key: k.key, source: k.source }))
     : keys;

@@ -83,6 +83,15 @@ unnoticed. `export` (portable store) additionally requires `--confirm`.
 
 ### 5. Audit everything, store nothing — and prove it wasn't edited
 
+Every cookie read is recorded — daemon or CLI, count or full extract, grant
+or mere request: token requests (authorize_request, even when never
+approved), grants/revocations/prunes, cookie_read (browser, domain filter,
+counts), proxied requests (request/check — CLI direct calls are audited
+identically and marked tokenFp=local-cli), localStorage key listings
+(keys_read), counts, denials (policy_deny / rate_limited /
+budget_exhausted / cookie_cap), exports and reveals. The audit stores no
+cookie names or values and strips query strings by construction.
+
 Every credential-touching operation appends a JSONL event (token fingerprint,
 host, path, counts, redaction count, request id). The audit layer strips query
 strings and never accepts names or values. The log rotates at 5 MiB.
