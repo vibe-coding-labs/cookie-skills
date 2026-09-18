@@ -17,9 +17,9 @@
  *   - nothing here imports feature modules (no cycles).
  */
 
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 /** The hidden workspace root under the user's home directory. */
 export function workspaceRoot(home: string = process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies")): string {
@@ -53,6 +53,10 @@ export interface WorkspaceLayout {
   keepaliveHistory: string;
   /** launchd service stderr capture */
   daemonStderr: string;
+  /** workspace manifest (schema version + provenance) */
+  manifest: string;
+  /** timestamped backups of every workspace file */
+  backupsDir: string;
   /** pending authorization requests */
   authorizeDir: string;
 }
@@ -76,6 +80,8 @@ export function workspaceLayout(root: string = workspaceRoot()): WorkspaceLayout
     keepaliveHistory: join(root, "keepalive-history.json"),
     daemonStderr: join(root, "daemon.stderr.log"),
     authorizeDir: join(root, "authorize"),
+    manifest: join(root, "workspace.json"),
+    backupsDir: join(root, "backups"),
   };
 }
 
@@ -85,7 +91,61 @@ export function ensureWorkspace(root: string = workspaceRoot()): WorkspaceLayout
   for (const dir of [layout.root, layout.agentsDir, layout.authorizeDir]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  writeManifest(layout);
   return layout;
+}
+
+export interface WorkspaceManifest {
+  version: 1;
+  /** first time this workspace was created (survives rewrites) */
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Create or refresh workspace.json — the manifest marks the layout's schema
+ * version so future migrations can detect what a given on-disk workspace
+ * holds. createdAt is preserved across refreshes.
+ */
+export function writeManifest(layout: WorkspaceLayout = workspaceLayout()): WorkspaceManifest {
+  let createdAt = new Date().toISOString();
+  try {
+    if (existsSync(layout.manifest)) {
+      const prior = JSON.parse(readFileSync(layout.manifest, "utf8")) as Partial<WorkspaceManifest>;
+      if (typeof prior.createdAt === "string") createdAt = prior.createdAt;
+    }
+  } catch { /* corrupt manifest: start a new one */ }
+  const manifest: WorkspaceManifest = { version: 1, createdAt, updatedAt: new Date().toISOString() };
+  atomicWriteJson(layout.manifest, manifest);
+  return manifest;
+}
+
+export function readManifest(layout: WorkspaceLayout = workspaceLayout()): WorkspaceManifest | null {
+  try {
+    if (!existsSync(layout.manifest)) return null;
+    const m = JSON.parse(readFileSync(layout.manifest, "utf8")) as Partial<WorkspaceManifest>;
+    return m.version === 1 && typeof m.createdAt === "string"
+      ? { version: 1, createdAt: m.createdAt, updatedAt: m.updatedAt ?? m.createdAt }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---- atomic write helpers (tmp + rename; same pattern policy/store use) ----
+
+/** Write text atomically: parent dir is created 0700, mode applied before rename. */
+export function atomicWriteText(file: string, text: string, mode: number = 0o600): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, text, { mode });
+  chmodSync(tmp, mode);
+  renameSync(tmp, file);
+}
+
+/** Write pretty JSON atomically (trailing newline, 0600 by default). */
+export function atomicWriteJson(file: string, value: unknown, mode: number = 0o600): void {
+  atomicWriteText(file, JSON.stringify(value, null, 2) + "\n", mode);
 }
 
 export interface StorageEntryInfo {
@@ -106,7 +166,7 @@ export interface StorageStatus {
  * reported so `storage status` can explain what the analytics layer will
  * do before anyone runs `audit sync`.
  */
-export function storageStatus(root: string = workspaceRoot(), duckdbDriverAvailable = false): StorageStatus {
+export function storageStatus(root: string = workspaceRoot(), duckdbDriverAvailable = false): StorageStatus & { manifest: WorkspaceManifest | null } {
   const layout = workspaceLayout(root);
   const files: StorageEntryInfo[] = [];
   const add = (name: string, path: string): void => {
@@ -139,5 +199,6 @@ export function storageStatus(root: string = workspaceRoot(), duckdbDriverAvaila
       file: layout.auditDuckdb,
       fileExists: existsSync(layout.auditDuckdb),
     },
+    manifest: readManifest(layout),
   };
 }

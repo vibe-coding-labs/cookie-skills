@@ -112,6 +112,8 @@ daemon 启动时读取 `~/.read-cookies/policy.json`（缺失 = 放行一切，�
 
 `~/.read-cookies/audit.log`（JSONL，5MB 轮转保留一代，0600）：每次凭证触碰记录时间、token 指纹（sha256 前 12 位）、token 名、**host + 路径（query 强制剥除）**、注入 Cookie 数、状态。绝不记录 Cookie 名/值。CLI：`audit show [--limit N] | audit clear`；`READ_COOKIES_DISABLE_AUDIT=1` 可关闭（不建议）。
 
+**存储运维**：`storage status`（布局+大小+manifest）、`storage verify`（审计链校验、全部 JSON 可解析且语义加载正常、文件权限 0600 检查——权限问题记为 warning，数据问题记为 error 并以退出码 1 标记）、`storage backup --keep <n>`（默认保留 5 份，写入 storage_backup 审计事件）、`storage backups`、`storage restore <名> --confirm`（增量覆盖：备份之后新建的文件保留）。
+
 **DuckDB 分析副本（可选）**：`audit sync` 把 JSONL 审计镜像进 workspace 的 `audit.duckdb`（`@duckdb/node-api` 为可选依赖，未安装时 JSONL 照常工作并提示安装方式；哈希为主键，重复同步幂等）；`audit stats --by event|host|method|status [--since <ISO|24h>]` 优先走 DuckDB SQL 聚合（`source: "duckdb"`），无库时回落 JSONL 内存聚合（`source: "jsonl"`）；`storage status` 展示 workspace 布局。
 
 **覆盖范围（全量）**：授权 token 的申请（`authorize_request`：agent、申请域名、申请码——即使用户最终没批准也有记录）、授予/吊销/清理（`authorize_grant/authorize_revoke/authorize_prune`）、每次 Cookie 读取（`cookie_read`：browser、域名过滤、数量、countOnly，值永不落盘）、每次代理请求（daemon 的 `request` 与 CLI `send`/`check` 同格式，CLI 直连以 `tokenFp=local-cli` 标记）、localStorage key 列举（`keys_read`）、count（`count`：域名+数量）、拒绝类（`policy_deny`/`rate_limited`/`budget_exhausted`/`cookie_cap`）、导出与 reveal（`cookie-export`/`export`/`import`）、快照（`snapshot-save`）。

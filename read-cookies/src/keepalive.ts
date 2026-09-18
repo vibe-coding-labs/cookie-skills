@@ -5,7 +5,8 @@
  * it is alive. Every run is audited. Failures back off (interval x2, max 6h)
  * instead of hammering a site that is down.
  */
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { atomicWriteJson } from "./workspace.ts";
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -109,13 +110,11 @@ export function appendHistory(history: Record<string, KeepaliveHistoryEntry[]>, 
 }
 
 export function saveHistory(history: Record<string, KeepaliveHistoryEntry[]>, file: string = DEFAULT_KEEPALIVE_HISTORY_FILE): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(file, JSON.stringify(history, null, 2) + "\n", { mode: 0o600 });
+  atomicWriteJson(file, history);
 }
 
 export function saveConfig(config: KeepaliveConfig, file: string = DEFAULT_KEEPALIVE_FILE): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
+  atomicWriteJson(file, config);
 }
 
 function normalizeJob(raw: Partial<KeepaliveJob> & { name: string; url: string }): KeepaliveJob {

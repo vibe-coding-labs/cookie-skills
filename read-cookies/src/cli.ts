@@ -39,6 +39,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { workspaceLayout, workspaceRoot, ensureWorkspace, storageStatus } from "./workspace.ts";
 import { isDuckDbAvailable, DuckAuditStore } from "./auditstore.ts";
+import { verifyWorkspace, backupWorkspace, listBackups, restoreBackup } from "./storage.ts";
 
 interface CliArgs {
   command: string;
@@ -94,6 +95,7 @@ interface CliArgs {
   maxCookies: number | null;
   cookieNames: string[];
   days: number | null;
+  keep: number | null;
   code: string | null;
   force: boolean;
   rateLimitPerMin: number | null;
@@ -141,8 +143,10 @@ Commands:
   audit     show|query|stats|report|verify|sync|clear the audit log
             (tamper-evident hash chain; sync mirrors it into the workspace
             DuckDB database for analytical queries)
-  storage   show the workspace layout (~/.read-cookies): every file, its
-            size, and whether the optional DuckDB driver is available
+  storage   workspace storage ops: status (layout + sizes + DuckDB state),
+            verify (audit chain, JSON integrity, permissions), backup
+            [--keep n] (retains newest n), backups (list), restore <name>
+            --confirm
   keys      list localStorage credential key names for an origin (no values)
   export    write cookies to a portable file (--passphrase to encrypt)
   import    import a portable export into the encrypted local store
@@ -329,6 +333,7 @@ function parseArgs(argv: string[]): CliArgs {
     maxCookies: null,
     cookieNames: [],
     days: null,
+    keep: null,
     code: null,
     force: false,
     rateLimitPerMin: null,
@@ -447,6 +452,12 @@ function parseArgs(argv: string[]): CliArgs {
       case "--code":
         args.code = next();
         break;
+      case "--keep": {
+        const n = Number(next());
+        if (!Number.isInteger(n) || n <= 0) throw new UsageError("--keep expects a positive integer (backups retained)");
+        args.keep = n;
+        break;
+      }
       case "--event":
         args.auditEvent = next();
         break;
@@ -1193,12 +1204,40 @@ function positionalArg(index: number): string {
   return v;
 }
 
-/** Workspace/storage introspection: what lives where, how big, DuckDB state. */
-async function runStorage(_args: CliArgs): Promise<number> {
+/** Workspace storage ops: status / verify / backup / backups / restore. */
+async function runStorage(args: CliArgs): Promise<number> {
   const duckdb = await isDuckDbAvailable();
   ensureWorkspace();
+  const out = (o: unknown): void => {
+    process.stdout.write(JSON.stringify(o, null, 2) + "\n");
+  };
+  const op = positionalArg(1);
+  if (op === "verify" || op === undefined) {
+    const report = verifyWorkspace();
+    out(report);
+    return report.ok ? 0 : 1;
+  }
+  if (op === "backup") {
+    const keep = args.keep ?? 5;
+    const info = backupWorkspace(workspaceRoot(), { keep });
+    new AuditLog().write({ event: "storage_backup", detail: `backup=${info.name} files=${info.files} bytes=${info.bytes}` });
+    out({ ...info, kept: `newest ${keep} backups are retained in ${workspaceLayout().backupsDir}` });
+    return 0;
+  }
+  if (op === "backups") {
+    out(listBackups());
+    return 0;
+  }
+  if (op === "restore") {
+    const name = positionalArg(2);
+    if (!args.confirm) throw new UsageError("restore overwrites current workspace state — pass --confirm to acknowledge");
+    const r = restoreBackup(name, { confirm: true });
+    out({ ...r, note: "restore is additive: files created after the backup were left in place — run storage verify" });
+    return 0;
+  }
+  // default: status
   const st = storageStatus(workspaceRoot(), duckdb);
-  process.stdout.write(JSON.stringify(st, null, 2) + "\n");
+  out(st);
   return 0;
 }
 
@@ -1581,7 +1620,7 @@ function runImport(args: CliArgs): number {
 }
 
 function runKeepalive(args: CliArgs): number {
-  const file = join(process.env.READ_COOKIES_HOME ?? join(homedir(), ".read-cookies"), "keepalive.json");
+  const file = workspaceLayout().keepaliveJobs;
   const op = positionalArg(1);
   let config = loadConfig(file);
   switch (op) {
