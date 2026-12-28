@@ -1,5 +1,5 @@
 import { GithubOutlined } from "@ant-design/icons";
-import { WEBSITE_SOURCE } from "../content/site";
+import { WEBSITE_LABEL, WEBSITE_SOURCE, WEBSITE_URL } from "../content/site";
 
 export function Footer() {
   return (
@@ -22,6 +22,9 @@ export function Footer() {
             <GithubOutlined /> GitHub
           </a>
           <span>Node ≥ 22.18 · 零运行时依赖</span>
+          <a href={WEBSITE_URL} target="_blank" rel="noopener noreferrer" title="本站发布地址">
+            {WEBSITE_LABEL}
+          </a>
         </div>
       </div>
     </footer>

@@ -16,6 +16,8 @@
 
 Let your AI agents reuse the **saved login sessions** of the browsers on this Mac to make HTTP requests: cookies are decrypted inside the tool process and injected with per-request domain scoping — **the agent only gets the response**. By default it never sees any cookie name or value, and nothing lands in logs or leaves the process. Explicitly exporting cookie values remains available, but only when the user asks for it.
 
+📣 **Product site:** [cookie-skills 官网](https://vibe-coding-labs.github.io/cookie-skills/) — what the tool is, which problems it closes, and the seven invariants that make up its data-compliance story (each one traceable to [docs/security.md](read-cookies/docs/security.md)). The site is built and deployed by [`.github/workflows/website.yml`](.github/workflows/website.yml); Pages availability for this repository is checked per run (see the note below).
+
 ## Install
 
 **Claude Code (plugin marketplace):**
@@ -44,6 +46,7 @@ node src/cli.ts send --url https://api.github.com/user
 
 ## Table of contents
 
+- [Website](#website)
 - [Feature overview](#feature-overview)
 - [Quick start](#quick-start)
 - [Security model: cookies never pass through the agent](#security-model-cookies-never-pass-through-the-agent)
@@ -52,6 +55,19 @@ node src/cli.ts send --url https://api.github.com/user
 - [How it works](#how-it-works)
 - [Development](#development)
 - [License](#license)
+
+## Website
+
+The landing site lives in [`website/`](website) — Vite + React 19 + Ant Design 6, TypeScript strict, self-contained (no CDN, no web font, no external request of any kind; `npm run build` ends with a guard that scans the built output and fails on any remote reference). Published at <https://vibe-coding-labs.github.io/cookie-skills/>.
+
+GitHub Pages for a **private** repository requires a Pro/Enterprise plan. The workflow therefore probes the Pages API first: if Pages is unavailable it fails that job with the API's own message and keeps the built site as the `website-dist` artifact, instead of pretending to deploy. To get the URL live, either make the repository public, publish `website/dist` to a public repository, or upgrade the plan and re-run the workflow.
+
+```bash
+cd website
+npm ci
+npm run dev      # local preview on 127.0.0.1
+npm run build    # typecheck + vite build + zero-external guard
+```
 
 ## Feature overview
 

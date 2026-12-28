@@ -16,6 +16,8 @@
 
 让 Agent 用这台 Mac 上各浏览器**已保存的登录态**直接发 HTTP 请求：Cookie 只在工具进程内解密并按域名作用域注入，**Agent 只拿到响应**——默认接触不到任何 Cookie 名/值，也不落日志、不经手明文。仅当用户明确要求时，才保留显式导出 Cookie 值的能力。
 
+📣 **产品官网：** [https://vibe-coding-labs.github.io/cookie-skills/](https://vibe-coding-labs.github.io/cookie-skills/) —— 它是什么、解决哪些问题，以及构成数据合规叙事的七条不变式（每条都能追溯到 [docs/security.md](read-cookies/docs/security.md)）。站点由 [`.github/workflows/website.yml`](.github/workflows/website.yml) 构建部署；本仓库的 Pages 可用性每次运行现场判定（见下）。
+
 ## 安装
 
 **Claude Code（插件市场）：**
@@ -44,6 +46,7 @@ node src/cli.ts send --url https://api.github.com/user
 
 ## 目录
 
+- [官网](#官网)
 - [特性一览](#特性一览)
 - [快速上手](#快速上手)
 - [Cookie 不经过 Agent：安全模型](#cookie-不经过-agent安全模型)
@@ -52,6 +55,19 @@ node src/cli.ts send --url https://api.github.com/user
 - [实现原理](#实现原理)
 - [开发](#开发)
 - [License](#license)
+
+## 官网
+
+官网源码在 [`website/`](website)：Vite + React 19 + Ant Design 6，TypeScript strict，完全自包含（无 CDN、无 web font、任何外部请求都没有；`npm run build` 的最后一步会扫描构建产物，发现任何远端引用就失败）。发布地址 <https://vibe-coding-labs.github.io/cookie-skills/>。
+
+**私有**仓库使用 GitHub Pages 需要 Pro/Enterprise 套餐。因此工作流先探测 Pages API：不可用时该作业带 API 原文失败，并把构建产物保留为 `website-dist` artifact，而不是假装部署成功。要让 URL 真正上线，三选一：把仓库改为公开、把 `website/dist` 发布到一个公开仓库、或升级套餐后重跑工作流。
+
+```bash
+cd website
+npm ci
+npm run dev      # 本机 127.0.0.1 预览
+npm run build    # typecheck + vite build + 零外链守卫
+```
 
 ## 特性一览
 

@@ -1,0 +1,2 @@
+# 官网入口（GitHub Pages，由 .github/workflows/website.yml 部署）
+website|https://vibe-coding-labs.github.io/cookie-skills/

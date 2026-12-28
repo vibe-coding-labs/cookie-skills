@@ -14,6 +14,9 @@
  */
 export const WEBSITE_URL = "https://vibe-coding-labs.github.io/cookie-skills/";
 
+/** Canonical published URL, shown in the footer so the page states where it lives. */
+export const WEBSITE_LABEL = "vibe-coding-labs.github.io/cookie-skills";
+
 /** Where the site itself lives in the repo (GitHub pages deploys from here). */
 export const WEBSITE_SOURCE = "https://github.com/vibe-coding-labs/cookie-skills/tree/main/website";
 

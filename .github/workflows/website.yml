@@ -1,0 +1,169 @@
+name: Website
+
+# 官网 CI/CD：website/ 构建 → 零外链守卫 → 上传产物 → GitHub Pages 部署。
+#
+# Pages 是否可用由 pages 作业现场判定，而不是假定可用：
+#   · 公开仓库 / 已开通 Pages → configure-pages 会自动创建站点，继续部署；
+#   · 私有仓库且套餐不支持 Pages（API 返回 422）→ 作业以明确原因失败，
+#     构建产物仍作为 artifact 保留，结论写在 run 页面与 job summary 上。
+#
+# 注意：GitHub Pages 的 artifact 部署要求仓库 Settings → Pages → Source 为
+# "GitHub Actions"；configure-pages 在首次运行时会自动完成这一步。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "website/**"
+      - ".github/workflows/website.yml"
+  pull_request:
+    paths:
+      - "website/**"
+      - ".github/workflows/website.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build website
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install dependencies
+        working-directory: website
+        run: npm ci
+
+      - name: Build (typecheck + vite build + zero-external guard)
+        working-directory: website
+        run: npm run build
+
+      - name: Record build size
+        working-directory: website
+        run: |
+          {
+            echo "### 构建产物"
+            echo ""
+            echo '| 文件 | 大小 |'
+            echo '| --- | --- |'
+            find dist -type f -printf '%P %s\n' | sort | awk '{printf "| `%s` | %d bytes |\n", $1, $2}'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: website-dist
+          path: website/dist
+          if-no-files-found: error
+          retention-days: 14
+
+  pages-availability:
+    name: Check Pages availability
+    runs-on: ubuntu-latest
+    needs: build
+    outputs:
+      available: ${{ steps.probe.outputs.available }}
+    steps:
+      - name: Probe Pages for this repository
+        id: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          API: ${{ github.api_url }}
+        run: |
+          set -uo pipefail
+          body="$(mktemp)"
+          code="$(curl -sS -o "$body" -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "$API/repos/$REPO/pages" \
+            -d '{"build_type":"workflow"}')"
+          case "$code" in
+            200|201|204|409)
+              # 409 = site 已存在，同样说明可用
+              echo "available=true" >> "$GITHUB_OUTPUT"
+              echo "### Pages 可用性：通过（HTTP $code）" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            422|403|404)
+              msg="$(jq -r '.message // "unknown"' "$body")"
+              echo "available=false" >> "$GITHUB_OUTPUT"
+              {
+                echo "### Pages 可用性：阻塞（HTTP $code）"
+                echo ""
+                echo "GitHub API 返回：\`$msg\`"
+                echo ""
+                echo "本仓库为私有仓库时，GitHub Pages 需要 Pro/Enterprise 套餐："
+                echo ""
+                echo "1. 仓库 Settings → General → Danger Zone → Change visibility → Public；或"
+                echo "2. 把 website/ 的构建产物发布到一个公开仓库（如新建 \`cookie-skills-site\`）；或"
+                echo "3. 升级账号套餐后重跑本工作流。"
+                echo ""
+                echo "构建产物已作为 artifact \`website-dist\` 保留，可直接下载预览。"
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::GitHub Pages 不可用（HTTP $code）：$msg。详见 job summary。"
+              exit 1
+              ;;
+            *)
+              echo "available=false" >> "$GITHUB_OUTPUT"
+              echo "::error::探测 GitHub Pages 失败：HTTP $code $(head -c 300 "$body")"
+              exit 1
+              ;;
+          esac
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name != 'pull_request' && needs.pages-availability.outputs.available == 'true'
+    needs: [build, pages-availability]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: website-dist
+          path: website/dist
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: website/dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Summarize deployment
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          {
+            echo "### 部署完成"
+            echo ""
+            echo "站点地址：$PAGE_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
