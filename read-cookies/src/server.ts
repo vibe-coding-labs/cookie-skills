@@ -28,7 +28,7 @@ import { findBrowser, BROWSERS } from "./browsers.ts";
 import { countChromiumCookiesMatching } from "./chromium.ts";
 import { extractFirefoxCookies } from "./firefox.ts";
 import { extractSafariCookies } from "./safari.ts";
-import { loadPolicy, evaluate, watchPolicy, tokenFingerprint, hashToken, chargeUsage, effectiveCookieControls, CookieCapError, type Policy, type TokenEntry } from "./policy.ts";
+import { loadPolicy, evaluate, watchPolicy, tokenFingerprint, hashToken, chargeUsage, effectiveCookieControls, CookieCapError, SCRUB_REQUIRED_MESSAGE, type Policy, type TokenEntry } from "./policy.ts";
 import { AuditLog, auditRequest, type AuditFilter } from "./audit.ts";
 import { buildReport } from "./report.ts";
 import { explainPolicy } from "./policyexplain.ts";
@@ -489,6 +489,13 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
           metrics.inc("policy_denied_total");
           audit.write({ event: "policy_deny", tokenFp, url: spec.url, method: spec.method ?? "GET", detail: "admin proxy disabled (adminCanProxy=false)", reqId });
           sendJson(res, 403, { error: "the admin token is management-only (adminCanProxy=false) — mint a scoped token with `policy token add`" });
+          finish(403);
+          return;
+        }
+        if (policy.scrubRequired === true && spec.scrubSecrets === false) {
+          metrics.inc("policy_denied_total");
+          audit.write({ event: "policy_deny", tokenFp, tokenName: verdict.name, url: spec.url, method: spec.method ?? "GET", detail: "scrubRequired=true: response scrubbing is mandatory (scrub=off refused)", reqId });
+          sendJson(res, 403, { error: SCRUB_REQUIRED_MESSAGE });
           finish(403);
           return;
         }

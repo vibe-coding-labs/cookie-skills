@@ -30,9 +30,9 @@ import { AuditLog, auditRequest } from "./audit.ts";
 import { evaluateCheck } from "./sessioncheck.ts";
 import { scanLocalStorage } from "./localstorage.ts";
 import { maskKeyValues } from "./keysview.ts";
-import { gateLocalRequest, LocalGateDenied } from "./localgate.ts";
+import { gateLocalRequest, LocalGateDenied, type LocalGate } from "./localgate.ts";
 import { confirmPlaintext, ConfirmationRequired } from "./confirm.ts";
-import { CookieCapError } from "./policy.ts";
+import { CookieCapError, SCRUB_REQUIRED_MESSAGE, scrubOptOutDenied } from "./policy.ts";
 import { importEntries, loadStore, saveStore, getStoreKey, listStores, storeFilePath, rotateStoreKey, defaultStoreFile, encryptWithPassphrase, decryptWithPassphrase, type StoreEntry, type EncryptedFile } from "./portablestore.ts";
 import { loadConfig, saveConfig, addJob, removeJob, startScheduler, loadHistory, type KeepaliveAlertConfig } from "./keepalive.ts";
 import { installService, uninstallService } from "./launchd.ts";
@@ -259,6 +259,10 @@ Options (policy):
   policy admin-proxy on|off
         when off, the admin token cannot drive /v1/request|/v1/check — it is
         management-only; agents must hold an explicitly minted scoped token
+  policy scrub-required on|off
+        when on, scrubSecrets:false / --no-scrub is refused at every entry
+        point (daemon, CLI send, MCP) — responses must be scrubbed; default
+        off (the opt-out stays available and audited as scrub=off)
   policy lockdown
         default=deny + admin-proxy off in one step (the "agents only get
         explicit scoped tokens" posture); revert: set-default allow + admin-proxy on
@@ -766,6 +770,22 @@ class UsageError extends Error {}
 /** The user declined a plaintext disclosure at the prompt; nothing leaked. */
 class AbortedDisclosure extends Error {}
 
+/** Org posture: when the policy says responses must be scrubbed, the
+ * `--no-scrub` opt-out is refused instead of merely audited. The shared
+ * sentence lives in policy.ts so CLI, daemon and MCP say the same thing;
+ * the refusal is audited here exactly like the daemon's 403. */
+function enforceScrubPolicy(gate: LocalGate, url: string, scrubSecrets: boolean | undefined, audit: AuditLog): void {
+  if (!scrubOptOutDenied(gate.policy, scrubSecrets)) return;
+  audit.write({
+    event: "policy_deny",
+    tokenFp: gate.tokenFp,
+    tokenName: gate.tokenName,
+    url,
+    detail: "scrubRequired=true: response scrubbing is mandatory (scrub=off refused)",
+  });
+  throw new UsageError(SCRUB_REQUIRED_MESSAGE);
+}
+
 function extractOptionsFor(args: CliArgs): ExtractOptions {
   return {
     domains: args.domains,
@@ -1045,6 +1065,7 @@ async function runSend(args: CliArgs): Promise<number> {
   // prompt-injected agent that shells out to `send` must not escape deny
   // rules, lockdown or token caps (see src/localgate.ts).
   const gate = gateFor(args, { url: spec.url, authOrigin: spec.auth?.origin ?? null });
+  enforceScrubPolicy(gate, spec.url, spec.scrubSecrets, new AuditLog());
   let response;
   try {
     response = await executeProxiedRequest(spec, gate.gather, localCredentialInjector);
@@ -1161,6 +1182,13 @@ function runPolicy(args: CliArgs): number {
       const mode = positionalArg(2);
       if (mode !== "on" && mode !== "off") throw new UsageError('policy admin-proxy expects "on" or "off"');
       return mutate((p2) => ({ ...p2, adminCanProxy: mode === "on" }));
+    }
+    case "scrub-required": {
+      const mode = positionalArg(2);
+      if (mode !== "on" && mode !== "off") throw new UsageError('policy scrub-required expects "on" or "off"');
+      const result = mutate((p2) => ({ ...p2, scrubRequired: mode === "on" }));
+      new AuditLog().write({ event: "policy_change", detail: `scrub-required ${mode}` });
+      return result;
     }
     case "lockdown": {
       // One command for the "agents only get explicit scoped tokens" posture:

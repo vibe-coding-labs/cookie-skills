@@ -76,9 +76,29 @@ export interface Policy {
   adminCanProxy?: boolean;
   /** cookie quantity controls inherited by scoped tokens without explicit values */
   defaults?: TokenDefaults;
+  /** when true, the response-scrub opt-out (`scrubSecrets:false` / `--no-scrub`)
+   * is refused at every injection entry point (daemon, CLI, MCP): a prompt-
+   * injected agent cannot ask for the byte-faithful response that would carry
+   * echoed credential values. Default false (the opt-out stays available but
+   * audited); turn on with `policy scrub-required on`. */
+  scrubRequired?: boolean;
 }
 
 export const EMPTY_POLICY: Policy = { version: 1, default: "allow", deny: [], allow: [], tokens: [] };
+
+/**
+ * One denial sentence for every entry point (daemon 403, CLI exit 2, MCP tool
+ * error) when `scrubRequired=true` meets an explicit `scrubSecrets:false` /
+ * `--no-scrub`: the agent learns the single way to comply instead of guessing
+ * per transport.
+ */
+export const SCRUB_REQUIRED_MESSAGE =
+  "policy denied: response scrubbing is mandatory (scrubRequired=true) — scrubSecrets:false / --no-scrub is refused; use the scrubbed response or ask the user to run `policy scrub-required off`";
+
+/** True when the org posture forbids the byte-faithful response for this request. */
+export function scrubOptOutDenied(policy: Policy, scrubSecrets: boolean | undefined): boolean {
+  return policy.scrubRequired === true && scrubSecrets === false;
+}
 
 export type Verdict = "allow" | "deny";
 
@@ -90,13 +110,24 @@ export interface PolicyEvaluation {
   tokenName: string | null;
 }
 
+/** An empty path ("" from a cleared env var) means "unset": `??` would have
+ * treated it as a real file name and savePolicy's tmp+rename would have
+ * landed on a stray `.tmp` in the cwd (read-cookies/.tmp incident). */
+function nonEmptyPath(value: string | undefined): string | undefined {
+  return value === undefined || value.trim() === "" ? undefined : value;
+}
+
 function policyFile(explicit?: string): string {
-  return explicit ?? process.env.READ_COOKIES_POLICY_FILE ?? DEFAULT_POLICY_FILE;
+  return nonEmptyPath(explicit) ?? nonEmptyPath(process.env.READ_COOKIES_POLICY_FILE) ?? DEFAULT_POLICY_FILE;
 }
 
 export function loadPolicy(file?: string): Policy {
   const f = policyFile(file);
-  if (!existsSync(f)) return { ...EMPTY_POLICY, deny: [], allow: [], tokens: [] };
+  // No policy file = no org posture: every opt-in hardening switch stays at
+  // its backward-compatible default (allow-all, admin may proxy, scrubbing
+  // opt-out merely audited). A hostile file cannot smuggle a permissive
+  // posture in through the empty-policy path either.
+  if (!existsSync(f)) return { ...EMPTY_POLICY, deny: [], allow: [], tokens: [], adminCanProxy: true, scrubRequired: false };
   const raw = JSON.parse(readFileSync(f, "utf8"));
   return normalizePolicy(raw);
 }
@@ -117,6 +148,7 @@ export function normalizePolicy(raw: unknown): Policy {
       verdict: rt.verdict === "allow" ? "allow" : "deny",
     })),
     adminCanProxy: r.adminCanProxy !== false,
+    scrubRequired: r.scrubRequired === true,
     defaults: r.defaults === undefined ? undefined : {
       maxCookies: r.defaults.maxCookies ?? null,
       cookieNames: r.defaults.cookieNames === undefined || r.defaults.cookieNames === null ? null : r.defaults.cookieNames.map(String),
@@ -178,6 +210,9 @@ export function matchPathPattern(pattern: string, path: string): boolean {
 
 export function savePolicy(policy: Policy, file?: string): void {
   const f = policyFile(file);
+  if (f.trim() === "" || dirname(f) === "") {
+    throw new Error(`refusing to write policy to an empty path ("${f}") — check READ_COOKIES_POLICY_FILE — it must point at a file, not an empty string`);
+  }
   mkdirSync(dirname(f), { recursive: true, mode: 0o700 });
   // Atomic write (tmp + rename): a crash or concurrent reader must never see a
   // half-written policy — that file is the whole authorization state.
@@ -227,6 +262,9 @@ export function validatePolicy(raw: unknown): string[] {
   }
   if (r.adminCanProxy !== undefined && typeof r.adminCanProxy !== "boolean") {
     errors.push("adminCanProxy must be a boolean");
+  }
+  if (r.scrubRequired !== undefined && typeof r.scrubRequired !== "boolean") {
+    errors.push("scrubRequired must be a boolean");
   }
   if (r.defaults !== undefined && r.defaults !== null) {
     const d = r.defaults;
@@ -458,7 +496,7 @@ const DEFAULT_USAGE_FILE = join(
 );
 
 export function usageFile(explicit?: string): string {
-  return explicit ?? process.env.READ_COOKIES_USAGE_FILE ?? DEFAULT_USAGE_FILE;
+  return nonEmptyPath(explicit) ?? nonEmptyPath(process.env.READ_COOKIES_USAGE_FILE) ?? DEFAULT_USAGE_FILE;
 }
 
 export function loadUsage(file?: string): UsageFile {

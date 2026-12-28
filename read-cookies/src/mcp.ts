@@ -16,7 +16,7 @@
 import { createInterface } from "node:readline";
 import { executeProxiedRequest, type CookieGatherer, type ProxyRequestSpec } from "./httpproxy.ts";
 import { countCookies } from "./server.ts";
-import { loadPolicy, evaluate, tokenFingerprint, CookieCapError, type Policy } from "./policy.ts";
+import { loadPolicy, evaluate, tokenFingerprint, CookieCapError, SCRUB_REQUIRED_MESSAGE, type Policy } from "./policy.ts";
 import { AuditLog, auditRequest } from "./audit.ts";
 import { evaluateCheck, type CheckResult, type CheckRules } from "./sessioncheck.ts";
 
@@ -103,6 +103,9 @@ export function toolDefinitions(): McpToolDefinition[] {
  * must reach it too, otherwise a prompt-injected agent that can talk to MCP
  * bypasses `policy lockdown`.
  */
+/** The scrubRequired sentence lives in policy.ts so daemon/CLI/MCP are identical. */
+export const scrubRequiredMessage = SCRUB_REQUIRED_MESSAGE;
+
 const adminProxyDeniedMessage =
   "policy denied: the admin identity is management-only (adminCanProxy=false) — mint a scoped token with `policy token add`, point READ_COOKIES_TOKEN_FILE at it, and run the daemon/CLI instead of MCP stdio (MCP carries no scoped identity)";
 
@@ -153,6 +156,7 @@ export function dispatchTool(
       const spec = args as unknown as ProxyRequestSpec;
       if (typeof spec.url !== "string" || spec.url === "") return Promise.reject(new Error("missing url"));
       if (policy.adminCanProxy === false) return Promise.reject(new Error(adminProxyDeniedMessage));
+      if (policy.scrubRequired === true && spec.scrubSecrets === false) return Promise.reject(new Error(scrubRequiredMessage));
       const verdict = evaluate(policy, ADMIN, true, new URL(spec.url).hostname);
       if (verdict.verdict === "deny") return Promise.reject(new Error(`policy denied: ${verdict.reason}`));
       return executeProxiedRequest(spec, withMcpCookieControls(ctx.gather, policy)).then((result) => {
