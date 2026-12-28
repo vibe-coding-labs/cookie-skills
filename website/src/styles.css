@@ -1,0 +1,308 @@
+/* Base reset + a handful of primitives that antd does not cover.
+   No @font-face and no url() of any kind: zero network requests beyond the
+   bundle itself. The custom properties are the dark palette; App.tsx replaces
+   them from the light palette when the OS prefers light. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0f14;
+  --surface: #11161d;
+  --surface-alt: #161c24;
+  --border: #232c38;
+  --text: #e6edf3;
+  --text-muted: #93a1b1;
+  --accent: #2dd4a7;
+  --accent-dim: #1d8f72;
+  --warn: #e3a13a;
+  --danger: #e35d5d;
+  --code-bg: #0d1218;
+  --code-fg: #c9d6e2;
+  --code-comment: #61708a;
+  --code-string: #d7b26a;
+  --grid: rgba(35, 44, 56, 0.32);
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", "PingFang SC",
+    "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
+  line-height: 1.65;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* horizontal rhythm: everything sits on one 1120px grid */
+.container {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+@media (max-width: 480px) {
+  .container {
+    padding: 0 16px;
+  }
+}
+
+/* section shell */
+.section {
+  padding: 88px 0;
+  border-top: 1px solid var(--border);
+}
+
+.section:first-of-type {
+  border-top: none;
+}
+
+.section-head {
+  max-width: 760px;
+  margin-bottom: 44px;
+}
+
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 14px;
+}
+
+.section-head h2 {
+  font-size: clamp(26px, 3.4vw, 38px);
+  line-height: 1.25;
+  font-weight: 600;
+  margin: 0 0 14px;
+  letter-spacing: -0.02em;
+}
+
+.section-head p {
+  color: var(--text-muted);
+  font-size: 16px;
+  margin: 0;
+}
+
+/* code blocks */
+.code {
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.75;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px 18px;
+  overflow-x: auto;
+  white-space: pre;
+  color: var(--code-fg);
+  margin: 0;
+}
+
+.code .c {
+  color: var(--code-comment);
+}
+
+.code .k {
+  color: var(--accent);
+}
+
+.code .s {
+  color: var(--code-string);
+}
+
+.inline-code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 6px;
+  color: var(--code-fg);
+  white-space: nowrap;
+}
+
+/* the "agent view vs tool view" comparison — the core visual of the page */
+.split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+
+@media (max-width: 860px) {
+  .split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pane {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.pane-head .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.pane-body {
+  padding: 16px;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.8;
+  overflow-x: auto;
+}
+
+/* panes scroll horizontally instead of wrapping: a broken URL mid-token reads
+   worse than a scrollbar, and code blocks are the page's core material */
+.pane-body pre {
+  margin: 0;
+  white-space: pre;
+}
+
+.redacted {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.secret {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.safe {
+  color: var(--accent);
+}
+
+/* compliance cards: a left rule carries the "this is an invariant" weight */
+.point {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-dim);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 22px 24px;
+}
+
+.point h3 {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0 0 8px;
+  letter-spacing: -0.01em;
+}
+
+.point .claim {
+  color: var(--text);
+  font-size: 14.5px;
+  margin: 0 0 14px;
+}
+
+.point ul {
+  margin: 0 0 16px;
+  padding-left: 20px;
+  color: var(--text-muted);
+  font-size: 13.5px;
+}
+
+.point li {
+  margin-bottom: 6px;
+}
+
+.point li::marker {
+  color: var(--accent-dim);
+}
+
+.point-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  border-top: 1px dashed var(--border);
+  padding-top: 12px;
+}
+
+/* problem cards */
+.problem {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 20px 22px;
+  background: var(--surface);
+  height: 100%;
+}
+
+.problem h3 {
+  font-size: 16.5px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+
+.problem p {
+  color: var(--text-muted);
+  font-size: 14px;
+  margin: 0 0 12px;
+}
+
+.problem .symptom {
+  font-size: 13px;
+  color: var(--warn);
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+/* footer */
+.foot {
+  border-top: 1px solid var(--border);
+  padding: 40px 0 56px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.foot .container {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
