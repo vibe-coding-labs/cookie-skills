@@ -46,7 +46,7 @@ node src/cli.ts serve            # 默认 127.0.0.1:7666，后台运行加 nohup
 | `profiles` | string[] | `[]` | profile 目录过滤（如 `["Default"]`） |
 | `includeExpired` | boolean | `false` | 是否注入已过期 Cookie |
 | `followRedirects` | boolean | `false` | 跟随 3xx；每一跳按新域名重新匹配注入 |
-| `scrubSecrets` | boolean | `true` | 回显脱敏开关（**调用方决定**）：`false` 返回字节级原样响应（审计记 `scrub=off`）；域名作用域注入不受影响 |
+| `scrubSecrets` | boolean | `true` | 回显脱敏开关（**调用方决定**）：`false` 返回字节级原样响应（审计记 `scrub=off`）；域名作用域注入不受影响。策略为 `scrubRequired=true`（`policy scrub-required on`）时传 `false` 会得到 `403` + 统一拒绝文案（审计记 `policy_deny`），三个入口一致 |
 | `detectSecretPatterns` | boolean | `false` | 形态检测（**调用方决定**）：额外扫描工具未注入但响应中出现的凭证形态（当前：紧凑 JWT/JWS 三段 base64url），命中替换 `[REDACTED:jwt-like]`；形态匹配可能误伤，默认关 |
 | `retries` | number | `0` | 传输层失败重试次数（仅 GET/HEAD/OPTIONS，0–5；HTTP 错误状态码**从不**重试） |
 | `maxRedirects` | number | `5` | 重定向上限 |
@@ -70,7 +70,9 @@ node src/cli.ts serve            # 默认 127.0.0.1:7666，后台运行加 nohup
 
 **策略作用域（v3）**：域名之外还可按**路径**限定——`policy route add <pattern> <allow|deny> --paths "/api/*"` 定义 host+path 路由（在 host 级 deny 之后、token scope 之前判定）；作用域 token 可带 `--paths "/api/*"` 路径白名单；`policy.json` 保存后**热重载**（约 2 秒内生效，reload 写入审计），无需重启 daemon。
 
-**回显脱敏（默认开启，调用方可按请求关闭）**：本请求注入过的每个 Cookie 值与 localStorage 凭证都会在进程内登记；响应体（含 base64 的三种字节对齐）、响应头值、重定向 `Location`、最终 `url` 默认在返回前做字面值扫描，命中替换为 `[REDACTED:cookie-value]` / `[REDACTED:credential]`。默认把工具指向 httpbin 之类的 echo 端点，Agent 拿到的是脱敏后的响应；若流程确实需要原样字节（如目标合法回显），传 `scrubSecrets:false` 即可拿到未修改响应——该决定会写进审计（`scrub=off`），域名作用域注入不受影响。每次命中计数写入审计（`redactions` 字段）。<8 字节的值不做自由文本扫描（避免误伤），仍受域名作用域保护。详见 [security.md](security.md)。
+**回显脱敏（默认开启，调用方可按请求关闭）**：本请求注入过的每个 Cookie 值与 localStorage 凭证都会在进程内登记；响应体（含 base64 的三种字节对齐）、响应头值、重定向 `Location`、最终 `url` 默认在返回前做字面值扫描，命中替换为 `[REDACTED:cookie-value]` / `[REDACTED:credential]`。默认把工具指向 httpbin 之类的 echo 端点，Agent 拿到的是脱敏后的响应；若流程确实需要原样字节（如目标合法回显），传 `scrubSecrets:false` 即可拿到未修改响应——该决定会写进审计（`scrub=off`），域名作用域注入不受影响。每次命中计数写入审计（`redactions` 字段）。<8 字节的值不做自由文本扫描（避免误伤），仍受域名作用域保护。
+
+**组织级强制脱敏（`policy scrub-required on`）**：策略字段 `scrubRequired=true` 时，上面的按请求退出被整体关闭——`scrubSecrets:false` 在 daemon `/v1/request` 返回 `403` + `SCRUB_REQUIRED_MESSAGE`（`policy denied: response scrubbing is mandatory (scrubRequired=true) — scrubSecrets:false / --no-scrub is refused; use the scrubbed response or ask the user to run \`policy scrub-required off\``），CLI `send`/`check` 以 exit 2 拒绝，MCP `cookies_proxy_request` 返回同样的工具错误；每次拒绝写 `policy_deny`（detail `scrubRequired=true: response scrubbing is mandatory (scrub=off refused)`），开关本身写 `policy_change`。默认 off（逐请求退出照旧可用、照旧审计为 `scrub=off`）。详见 [security.md](security.md) invariant 2。
 
 错误：请求体非法 → 400；目标请求失败（超时、DNS、重定向超限）→ 502 + `{"error": "..."}`；鉴权失败 → 401；**策略拒绝 / token 预算耗尽 → 403**；**超过 token 限速 → 429**；**超过并发上限 → 503 busy**。另：请求头值含 CR/LF/NUL → 400（头注入防护）；https→http 重定向降级被无条件拦截（502，凭证绝不走明文）。
 
@@ -119,6 +121,8 @@ daemon 启动时读取 `~/.read-cookies/policy.json`（缺失 = 放行一切，�
 **覆盖范围（全量）**：授权 token 的申请（`authorize_request`：agent、申请域名、申请码——即使用户最终没批准也有记录）、授予/吊销/清理（`authorize_grant/authorize_revoke/authorize_prune`）、每次 Cookie 读取（`cookie_read`：browser、域名过滤、数量、countOnly，值永不落盘）、每次代理请求（daemon 的 `request` 与 CLI `send`/`check` 同格式，CLI 直连以 `tokenFp=local-cli` 标记）、localStorage key 列举（`keys_read`）、count（`count`：域名+数量）、拒绝类（`policy_deny`/`rate_limited`/`budget_exhausted`/`cookie_cap`）、导出与 reveal（`cookie-export`/`export`/`import`）、快照（`snapshot-save`）。
 
 **防篡改哈希链**：每条记录携带 `prev`（上一条哈希）与 `hash`（sha256），`audit verify` 从旧到新走链校验，任何中间记录被修改/删除/插入都会报出首个断链行号；链尾按每次写入重新探测，多个进程交错追加不会分叉，旧版本的无哈希记录作为链起点容忍。
+
+**签名锚点与外部见证**：哈希链只能发现中间被改，整份日志「截断后全部重算」仍然自洽。`audit anchor sign` 用 workspace 里的 HMAC-SHA256 key（`audit-anchor.key`，0600，32 字节随机，**只打印 12-hex 指纹**）对链头 `head`、签名位置 `tail`、记录数 `count` 签名，写入 `audit-anchor.json`；`audit anchor status` 给出 signed/signedAt/head/tail/count/keyPresent/keyFingerprint/chain/witness；`audit anchor export <file>` 导出 0600 witness（只有 `version/exportedAt/head/tail/count`，**不含任何审计记录**），`audit anchor compare <file>` 离线核对，`audit anchor import <file>` 存入 `audit-witness.json` 让每次 verify 自动交叉核对。`audit verify` 返回 `ok = chain.ok && anchor.ok`，anchor 状态：`unsigned`（尚未签名，不算失败）/`count-short`/`head-mismatch`/`tail-mismatch`/`sig-mismatch`/`key-missing`/`key-replaced`/`anchor-corrupt`；witness 状态：`ok`/`count-mismatch`/`head-mismatch`/`tail-mismatch`/`witness-corrupt`。
 
 **审计报告**：`audit report`（CLI）与 `GET /v1/audit/report`（daemon，admin token）把过滤后的审计历史渲染成运营汇总——事件/状态类分布、Top 主机、token 使用、小时级时间线（>72 桶自动降为 6h/天粒度）、scrub 关闭清单与 5xx 明细；`--format text` 输出 Markdown，默认/`--format json` 输出同构 JSON。报告只含审计层已有字段，结构上不可能泄漏 Cookie 名/值。
 

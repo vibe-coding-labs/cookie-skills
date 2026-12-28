@@ -9,6 +9,8 @@ description: Use cookies stored by local browsers (Chrome, Edge, Brave, Arc, Ope
 
 **只在获得用户明确授权的机器上使用。Cookie 等同于登录凭据。**
 
+产品官网：<https://vibe-coding-labs.github.io/cookie-skills/> —— 它是什么、解决哪些问题、数据合规如何落地（七条不变式逐条对应 `docs/security.md`）。
+
 ## 前置条件
 
 - macOS + Node.js ≥ 22.18（`node src/cli.ts` 直接运行 TypeScript，无需安装依赖）
@@ -84,6 +86,11 @@ node src/cli.ts cookies --browser chrome --domain github.com --count # 匹配条
 node src/cli.ts policy deny "*.bank.cn"        # 域名策略：deny 优先于一切
 node src/cli.ts policy token add ci --domains github.com --max-cookies 5 --cookie-names user_session   # 作用域 token + 数量/名单限制
 node src/cli.ts policy lockdown               # Agent 默认关闭：default=deny + admin token 只管治理，注入必须用签发的 token
+node src/cli.ts policy scrub-required on      # 组织级强制脱敏：/v1/request、CLI send、MCP 三处一律拒绝 scrubSecrets:false / --no-scrub
+node src/cli.ts audit verify                  # 链校验 + 锚点校验的组合判定（ok = chain.ok && anchor.ok）
+node src/cli.ts audit anchor sign             # 用 workspace 里的 HMAC key（0600，只打印 12-hex 指纹）给链头/链尾/count 签名
+node src/cli.ts audit anchor export witness.json   # 导出外部见证（只有 head/tail/count，无任何审计记录，0600）
+node src/cli.ts audit anchor import witness.json   # 导入后每次 verify 都会交叉核对（compare 单独核对某个文件）
 node src/cli.ts authorize request <agent> --domains github.com   # 【Agent 跑】登记待授权请求（无任何权限）
 node src/cli.ts authorize approve <agent> --days 30 --max-cookies 5   # 【用户跑】先显示授予内容，要求输入 yes 确认（脚本用 --yes）
 node src/cli.ts authorize approve <agent> --days 30 --code <id>      # --code 校验申请码，批错请求直接拒绝
@@ -114,10 +121,12 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 - **策略判定顺序**：显式 deny > token 作用域 > 显式 allow > default；401=未知 token，403=已认证但被拒；
 - **Agent 授权流（默认关闭，凭证带 TTL）**：Agent 首次调用必然 401/403（401 文案直接指路授权流；过期 403 带 `hint` 指名重授权命令）→ Agent 跑 `authorize request <名字>`（只登记请求，零权限，带随机申请码）→ 用户跑 `authorize approve <名字> --days 7|30`：**先展示授予摘要（域名/天数/上限/申请码），必须键入 yes 才真正发凭证**（非交互会话拒绝执行，须显式 --yes；`--code` 可校验申请码防批错请求）→ 签发**有有效期的凭证**，明文只写进 `~/.read-cookies/agents/<名字>.token`（0600，Agent 用 `READ_COOKIES_TOKEN_FILE` 读取，不进聊天上下文）；**有效期内不再重复授权；一旦过期 daemon 403 token expired，必须重新 approve**（重签即吊销旧凭证）；`authorize revoke` 随时提前吊销；全程写审计（authorize_grant/revoke）；
 - **回环硬约束**：daemon 只允许绑定 127.0.0.1 / localhost / ::1，任何其他 host 在启动时直接抛错拒绝，listen 后还会二次校验实际绑定地址必须是回环——**不可能暴露到局域网**；
+- **组织级强制脱敏（`policy scrub-required on`，默认 off）**：开启后 `scrubSecrets:false` / `--no-scrub` 在**每一个入口**都被拒绝——daemon `/v1/request` 403、CLI `send`/`check` exit 2、MCP `cookies_proxy_request` 工具报错——三处用的是同一句 `SCRUB_REQUIRED_MESSAGE`（`src/policy.ts`）：`policy denied: response scrubbing is mandatory (scrubRequired=true) — scrubSecrets:false / --no-scrub is refused; use the scrubbed response or ask the user to run `policy scrub-required off``；每次拒绝写 `policy_deny` 审计（detail `scrubRequired=true: ...`），开关本身写 `policy_change`。默认 off 时逐请求退出仍然可用并被记为 `scrub=off`（可见的选择，而不是被偷偷拿掉）；
+- **审计锚点与外部见证（`audit anchor`）**：哈希链只能发现"改中间/删中间"，攻击者把整份日志重算一遍仍然自洽——`audit anchor sign` 用 workspace 内 HMAC-SHA256 key（`audit-anchor.key`，0600，32 字节随机，**只打印 12-hex 指纹，永不打印 key**）给链头/签名位置哈希/记录数签名；`audit anchor export <file>` 导出 0600 的 witness（只有 `version/exportedAt/head/tail/count`，**不含任何审计记录/URL/Cookie 材料**），`compare`/`import` 可离线交叉核对；`audit verify` 现在返回组合判定 `ok = chain.ok && anchor.ok`，状态具体到 `unsigned`/`count-short`/`head-mismatch`/`tail-mismatch`/`sig-mismatch`/`key-missing`/`key-replaced`/`anchor-corrupt`（witness 侧另有 `witness-corrupt`/`count-mismatch`）。诚实边界：key 与日志同机，能同时改日志又拿到 key 的人可以重签——witness 放在异机/离线才是不依赖 key 的那一层；
 - **Cookie 数量控制**：token 级 `--max-cookies`（超限 403 cookie_cap，不静默截断）+ `--cookie-names` 名单（过滤候选集），`policy defaults` 提供兜底，token 值优先；`adminCanProxy=false`（`policy admin-proxy off` / `policy lockdown`）把管理 token 限制在治理面，Agent 拿到 admin token 也注入不了任何 Cookie；
 - **存储运维**：`storage verify` 一键体检（审计哈希链、全部 JSON 可解析、文件权限 0600、manifest 存在——坏数据不再被容错读取静默吞掉）；`storage backup --keep n` 原子文件快照（自动清理只留最新 n 份，子目录一并覆盖），`storage restore <名> --confirm` 恢复（增量覆盖，恢复后请 verify）；manifest `workspace.json` 记录 schema 版本与创建时间；
 - **Workspace 存储层**：`src/workspace.ts` 是所有落盘路径的唯一来源——用户主目录下的隐藏目录 `~/.read-cookies`（`READ_COOKIES_HOME` 可重定向）统一承载审计（JSONL 源 + audit.duckdb 分析副本）、policy/usage、加密凭证库、快照、agent 凭证、daemon pid 等；路径一律函数解析（绝不模块加载期冻结）；`storage status` 展示布局与 DuckDB 可用性；
-- **审计全覆盖**：授权 token 的**申请**（authorize_request：agent/域名/申请码）、授予/吊销/清理、每次 Cookie **读取**（cookie_read：browser/域名/数量，含 --count）、send/check 代理请求（CLI 与 daemon 同一审计，tokenFp=local-cli 标记本地直连）、localStorage key 列举（keys_read）、count（域名+数量）——不跑 daemon 也逃不掉审计；JSONL、5MB 轮转、0600，绝不记录 Cookie 名/值，URL query 强制剥除；sha256 哈希链防篡改（`audit verify`，支持多进程交错写入与分段重启）；`audit query` 支持组合条件（`--since/--until/--method/--status <N>|<Nxx>/--redactions-min/--detail/--token-name/--host`）、`--group-by event|host|tokenName|method|status` 分组统计、`--export <file>` 导出 RFC 风格 CSV（只含脱敏后的审计字段）；
+- **审计全覆盖**：授权 token 的**申请**（authorize_request：agent/域名/申请码）、授予/吊销/清理、每次 Cookie **读取**（cookie_read：browser/域名/数量，含 --count）、send/check 代理请求（CLI 与 daemon 同一审计，tokenFp=local-cli 标记本地直连）、localStorage key 列举（keys_read）、count（域名+数量）——不跑 daemon 也逃不掉审计；JSONL、5MB 轮转、0600，绝不记录 Cookie 名/值，URL query 强制剥除；sha256 哈希链防篡改（`audit verify`，支持多进程交错写入与分段重启）；`audit query` 支持组合条件（`--since/--until/--method/--status <N>|<Nxx>/--redactions-min/--detail/--token-name/--host`）、`--group-by event|host|tokenName|method|status` 分组统计、`--export <file>` 导出 RFC 风格 CSV（只含脱敏后的审计字段）；整份日志被重算的情况由 **HMAC 签名锚点 + 外部见证**兜底（见上）；
 - **MCP**：`node src/cli.ts mcp` 提供三个工具（proxy_request/count/check），进程边界即授权，同样走策略与审计；`adminCanProxy=false`（lockdown）对 MCP 同样生效——proxy/check 直接返回 isError 并指路 scoped token，只读的 count 不受影响；`policy defaults --max-cookies/--cookie-names` 也约束 MCP 注入；
 - **便携库**：`store.json` AES-256-GCM 加密落盘，密钥优先存登录钥匙串（`security` 一次性授权）；export 需要 `--confirm`；import 支持 `--merge skip|replace` 冲突策略（默认 skip：已有条目不被导入覆盖）与 `--store <name>` 命名多库（`store.<name>.json`，`serve --store <name>` 可把命名库并入 daemon 注入池）；`store list` 清单、`store rotate-key` 换新 32 字节密钥并整体重加密（设置 READ_COOKIES_STORE_KEY 时拒绝执行）。
 - **会话快照**：`snapshots.json`（0600，上限 100 条）按 host+name+path 记录 Cookie 身份与值哈希（sha256 前 16 位），`snapshot diff` 区分新增/移除/值轮换/未变——可回答"会话是否被轮换/过期"而值从不落盘；
@@ -127,7 +136,7 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 ## 安全边界（工具侧保证）
 
 - **域名作用域**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only Cookie 不发给子域，secure Cookie 不发 http），重定向逐跳重新匹配，跨域自动丢弃 `authorization`——github 的 Cookie 不可能被带去别的域名；
-- **响应剥离与回显脱敏**：上游的 `Set-Cookie` 被丢弃（只报数量），所有端点都不返回 Cookie 名/值；本请求注入过的每个 Cookie 值/localStorage 凭证都会登记，响应体（含 base64）、响应头、重定向 Location 与最终 URL 默认做字面值扫描，命中即替换为 `[REDACTED:*]` 并计数进审计——echo 端点/调试页把值回显进响应默认也读不到；**是否脱敏由调用方决定**：`send --no-scrub`（或 spec `scrubSecrets:false`）可拿字节级原样响应，关闭行为写审计（`scrub=off`）；域名作用域注入不受影响；
+- **响应剥离与回显脱敏**：上游的 `Set-Cookie` 被丢弃（只报数量），所有端点都不返回 Cookie 名/值；本请求注入过的每个 Cookie 值/localStorage 凭证都会登记，响应体（含 base64）、响应头、重定向 Location 与最终 URL 默认做字面值扫描，命中即替换为 `[REDACTED:*]` 并计数进审计——echo 端点/调试页把值回显进响应默认也读不到；**是否脱敏由调用方决定**：`send --no-scrub`（或 spec `scrubSecrets:false`）可拿字节级原样响应，关闭行为写审计（`scrub=off`）；组织用 `policy scrub-required on` 可把这条退出通道整体关死（三入口统一拒绝）；域名作用域注入不受影响；
 - **导出默认脱敏**：`cookies` 命令默认把值显示为 `redacted(len=N)`，`--reveal` 才输出明文——揭示是需要用户确认的动作（终端键入 yes，非交互会话拒绝），每次 reveal 写 `cookie-export` 审计并向 stderr 打印 PLAINTEXT 警告；`keys --reveal` 与明文 `export` 同样走确认门；
 - **本地隔离**：daemon 只监听 127.0.0.1，除 `/health` 外都要求 Bearer token（自动生成于 `~/.read-cookies/token`，0600）；本地 CLI `send`/`check` 与 daemon 走同一 `gateLocalRequest` 策略（deny/lockdown/cookie 上限/审计），不跑 daemon 也绕不过去。
 

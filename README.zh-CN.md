@@ -113,7 +113,7 @@ Agent ◀──(只有响应)─────────   ◀──────
 
 - **域名作用域注入**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only 不发子域、secure 不发 http）；重定向逐跳重新匹配，跨域丢弃 `authorization`；
 - **响应剥离**：上游 `Set-Cookie` 被丢弃（只报数量），所有端点不返回 Cookie 名/值；
-- **回显脱敏（默认开启，调用方决定）**：本请求注入过的每个值都在进程内登记，响应返回 Agent 前做字面值扫描——响应体（含 base64 三种字节对齐）、响应头、重定向 Location、最终 URL 全覆盖，命中替换为 `[REDACTED:cookie-value]` / `[REDACTED:credential]` 并计数进审计。流程确实需要原样字节时，调用方传 `scrubSecrets:false`（或 `send --no-scrub`）拿字节级原样响应——关闭行为写审计（`scrub=off`），域名作用域注入不受影响；
+- **回显脱敏（默认开启，调用方决定）**：本请求注入过的每个值都在进程内登记，响应返回 Agent 前做字面值扫描——响应体（含 base64 三种字节对齐）、响应头、重定向 Location、最终 URL 全覆盖，命中替换为 `[REDACTED:cookie-value]` / `[REDACTED:credential]` 并计数进审计。流程确实需要原样字节时，调用方传 `scrubSecrets:false`（或 `send --no-scrub`）拿字节级原样响应——关闭行为写审计（`scrub=off`），域名作用域注入不受影响。组织可以用 `policy scrub-required on` 把这条通道整体关死：此后该退出在**每一个入口**都被拒绝（daemon 403、CLI exit 2、MCP 工具报错），三处共用同一句拒绝文案，拒绝写 `policy_deny` 审计；
 - **导出默认脱敏**：`cookies` 命令默认显示 `redacted(len=N)`，用户显式传 `--reveal` 才输出明文——而揭示本身是需要确认的动作：终端里要先键入 `yes`，非交互会话（Agent shell、CI）直接拒绝（Agent 无法自问自答批准），每次揭示都向 stderr 告警并写入审计；
 - **所有入口同一把锁**：daemon、本地 CLI（`send`/`check`）、MCP stdio 三个入口都走同一策略——deny 规则、lockdown（`adminCanProxy=false`）、token 的 Cookie 上限/名单与审计事件，Agent 无法挑一个更弱的入口绕过；`saveTo`/`--output` 落盘写的是脱敏后的响应（要原始字节必须显式、且被审计的 `--no-scrub`）；
 - **本地隔离**：daemon 只监听 127.0.0.1，Bearer token 自动生成于 `~/.read-cookies/token`（0600）。
@@ -129,7 +129,7 @@ Agent ◀──(只有响应)─────────   ◀──────
 ## 凭证治理（平台能力）
 
 - **域名策略**：`policy` 子命令管理 deny/allow、**host+path 路由**（`policy route add <pattern> <allow|deny> --paths "/api/*"`）与**作用域 token**（sha256 入库、明文只显示一次），支持过期、请求预算、限速、路径白名单（`--paths`）、即时轮换与 `policy validate` 校验——不同 Agent 可拿不同域名/路径权限；policy.json 支持热重载，无需重启 daemon
-- **防篡改审计日志**：JSONL 落盘（token 指纹、域名、计数、脱敏数、请求 id），query 强制剥除，5MB 轮转；全记录 sha256 哈希链，`audit verify` 精确定位篡改；支持按事件/域名/token/时间过滤查询
+- **防篡改审计日志**：JSONL 落盘（token 指纹、域名、计数、脱敏数、请求 id），query 强制剥除，5MB 轮转；全记录 sha256 哈希链，`audit verify` 精确定位篡改；**签名锚点 + 外部见证**补上「整份日志重算」这一缺口：`audit anchor sign` 用 workspace 内的 HMAC key（0600，只打印 12-hex 指纹）给链头/签名位哈希/记录数签名，`audit anchor export` 导出只含这三项事实、不含任何审计记录的 witness，`audit verify` 现在是组合判定 `ok = chain.ok && anchor.ok`，状态具体到 `count-short`/`head-mismatch`/`tail-mismatch`/`sig-mismatch`/`key-missing`/`key-replaced`/`anchor-corrupt`；支持按事件/域名/token/时间过滤查询
 - **会话检查**：`check` / `POST /v1/check` 三态判定登录态，响应体强制脱敏
 - **localStorage 凭证**：`keys` 列出 key 名（无值），`send --auth-key` 把 localStorage token 注入为 Bearer（同样不出进程）
 - **便携凭证库**：`export/import`（AES-256-GCM + scrypt，export 需 `--confirm`），导入后成为 daemon 注入源；`--merge skip|replace` 控制冲突策略，`--store <name>` 多命名库（`serve --store` 可并入 daemon 注入池），`store rotate-key` 主密钥轮换，外加仅 admin 可见的 Prometheus `/v1/metrics` 指标端点（状态类分布、拒绝/脱敏计数、延迟分位——无主机无 URL）

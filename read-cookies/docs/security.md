@@ -69,6 +69,30 @@ too), and the tool reports what went to disk in `saved`. Only an explicit
 `scrubSecrets: false` (`send --no-scrub`, audited as `scrub=off`) writes the
 byte-faithful body.
 
+#### Organization-level enforcement: `policy scrub-required on`
+
+The opt-out is safe only because it is visible and chosen by someone entitled
+to choose. An organization that decides its post-processing should never see
+echoed credential material can remove the choice: with
+`policy scrub-required on` (field `scrubRequired: true` in the policy JSON),
+an explicit `scrubSecrets: false` / `--no-scrub` is **refused at every entry
+point** — daemon `/v1/request` (403), CLI `send`/`check` (exit 2), MCP
+`cookies_proxy_request` (tool error) — while scrubbed requests keep working
+unchanged. The refusal is one shared sentence from `SCRUB_REQUIRED_MESSAGE`
+(`src/policy.ts`), so an agent gets the same instruction on every transport:
+
+> policy denied: response scrubbing is mandatory (scrubRequired=true) —
+> scrubSecrets:false / --no-scrub is refused; use the scrubbed response or ask
+> the user to run `policy scrub-required off`
+
+Each refusal is written to the audit log as `policy_deny` with detail
+`scrubRequired=true: response scrubbing is mandatory (scrub=off refused)`, and
+the posture change itself is audited as `policy_change` (`scrub-required on` /
+`off`). Default is **off**: the per-request opt-out stays available and audited
+(`scrub=off`) for teams that need the byte-faithful response; turning the
+posture on turns "a visible choice" into "no choice". Domain-scoped injection
+(invariant 1) applies in both postures.
+
 ### 3. No endpoint returns credential material
 
 `/v1/request`, `/v1/check`, `/v1/cookies/count`, `list`, `keys`, `check`:
@@ -151,6 +175,55 @@ don't need that history. Multiple processes append safely: every write seeds
 from the on-disk chain tail, and a record whose `prev` is empty starts a new
 legitimate segment (restart/rotation).
 
+#### Signed anchor: proving the whole history, not just the middle
+
+The hash chain catches in-place edits and holes, but a process with write access
+can also truncate the log and recompute every hash from scratch — the result is
+internally consistent and chain verification alone would call it clean.
+`audit anchor sign` closes that gap: it pins the chain's first hash (head), the
+hash at the signed position (tail) and the record count, and signs them with an
+HMAC-SHA256 key kept in the workspace (`audit-anchor.key`, mode 0600, generated
+on first use with 32 random bytes). The key is never printed — only a 12-hex
+fingerprint of it (`anchorKeyFingerprint`), so the logs and the terminal can
+show *which* key signed without exposing it.
+
+- `audit anchor status` — signed? / `signedAt` / head / tail / count / key
+  present? / key fingerprint / chain verdict / imported-witness verdict.
+- `audit anchor sign` — sign the current tip; the signing event itself becomes
+  the next audited record (`audit-anchor-sign`).
+- `audit anchor export <file>` — write a **witness** (0600) holding only
+  `version / exportedAt / head / tail / count`, **no audit records, no URLs, no
+  cookie material**; keep it offline or on another host.
+- `audit anchor compare <file>` — cross-check the local chain against a witness.
+- `audit anchor import <file>` — store a witness in the workspace so every later
+  `audit verify` re-checks it (exit 1 on any mismatch).
+
+The signed prefix stays valid as the log grows: the anchor pins the hash at the
+signed position, so legitimate appends do not invalidate it until it is
+re-signed. `audit verify` now returns a combined verdict — `ok` is
+`chain.ok && anchor.ok`, with both halves reported — so an anchor mismatch
+cannot be masked by a clean chain. The status values are specific about *what*
+went wrong:
+
+| status | meaning |
+| --- | --- |
+| `ok` / `unsigned` | chain matches the anchor / no anchor signed yet (`unsigned` is not a failure) |
+| `count-short` | anchor signed N records but the log holds fewer — history was deleted after signing |
+| `head-mismatch` | the chain was rewritten from the beginning |
+| `tail-mismatch` | records up to the signed tail were rewritten |
+| `sig-mismatch` | anchor edited, or signed by a different (replaced) key |
+| `key-missing` / `key-replaced` | the key is absent / present but malformed — restore it from a backup |
+| `anchor-corrupt` | anchor file unreadable (truncated or modified) |
+| witness: `count-mismatch` / `head-mismatch` / `tail-mismatch` / `witness-corrupt` | imported witness disagrees with the local chain / witness file is malformed |
+
+Honest bound: the HMAC key lives next to the log. An attacker who rewrites the
+log *and* holds the key can re-sign the rewritten history. The anchor raises the
+bar from "edit the file" to "edit the file and steal a 0600 key", and the
+external witness removes the key requirement entirely — a witness kept off-host
+proves the count/head/tail even when the local key is lost or replaced. The
+anchor does not protect against a host that is fully compromised at the moment
+of signing.
+
 ### 6. Local isolation
 
 The daemon binds 127.0.0.1 only — as a hard invariant, not a default: any
@@ -232,7 +305,14 @@ SIGTERM/SIGINT with a final audit event.
   truncate, split) before echoing them defeat substring matching; values under
   8 bytes are not scrubbed from free text at all.
 - **`saveTo --no-scrub`** writes the raw response to disk by explicit choice; the opt-out is audited (`scrub=off`) and reported as `saved: "raw (scrub disabled)"`. Exact-substring limits above apply to the scrubbed path.
-- The audit hash chain is tamper-evident, not tamper-proof (see invariant 5).
+- The audit hash chain is tamper-evident, not tamper-proof, and the HMAC anchor
+  shares the workspace with the log: whoever holds the 0600 key can rebuild and
+  re-sign the history. Keep the witness file (and, for high-assurance setups, the
+  key) off this host — see invariant 5, "Signed anchor".
+- `policy scrub-required` is only as strong as the policy file itself: an
+  operator who can edit the policy can turn it off. Its value is that the
+  refusal happens at *every* entry point with one audited sentence, so an
+  agent cannot downgrade on its own.
 - `/v1/metrics` (admin token only) exposes operational counters and latency
   percentiles only — no hosts, URLs, token names or values by construction.
 - Encrypted portable exports are protected by the passphrase (AES-256-GCM +
@@ -248,7 +328,13 @@ user types "yes" in a real PTY), `test/platform17.test.ts` (plaintext confirmati
 for `cookies --reveal` / `keys --reveal` / plaintext export — including a real
 PTY run), `test/platform18.test.ts` (saveTo/`--output` scrubbed on disk,
 `--no-scrub` byte-faithful and audited), `test/platform19.test.ts` (MCP honours
-`adminCanProxy` and policy cookie defaults, over dispatch and stdio), and
+`adminCanProxy` and policy cookie defaults, over dispatch and stdio),
+`test/platform20.test.ts` (org-level `policy scrub-required`: daemon / CLI / MCP
+all refuse `scrubSecrets:false` with the same sentence + `policy_deny` audit,
+and the default posture keeps the audited opt-out), `test/platform21.test.ts`
+(anchor + witness: verify fails after the whole chain is rebuilt, a witness is
+head/tail/count only at mode 0600, compare/import decide consistency, a
+missing or replaced anchor key fails instead of passing), and
 `test/platform2.test.ts` (audit chain tamper detection + legacy tolerance +
 query filters, token expiry/rotation/validation, usage budgets, CRLF header
 rejection, downgrade detection, charset decoding, JWT pattern scrubbing,
