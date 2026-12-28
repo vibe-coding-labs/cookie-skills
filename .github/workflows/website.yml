@@ -75,14 +75,15 @@ jobs:
     name: Check Pages availability
     runs-on: ubuntu-latest
     needs: build
-    # 探测 POST /repos/{repo}/pages 需要 pages:write；只有 contents:read 时 API
-    # 会返回 403（Resource not accessible by integration），拿不到真实结论。
+    # 探测 /repos/{repo}/pages 需要 pages:write；只有 contents:read 时 API 会
+    # 返回 403（Resource not accessible by integration），拿不到真实结论。
     # 探测不通过则本作业失败、deploy 跳过——留痕必须红得明白，而不是绿着说没部署。
     permissions:
       contents: read
       pages: write
     outputs:
       available: ${{ steps.probe.outputs.available }}
+      reason: ${{ steps.probe.outputs.reason }}
     steps:
       - name: Probe Pages for this repository
         id: probe
@@ -92,44 +93,61 @@ jobs:
           API: ${{ github.api_url }}
         run: |
           set -uo pipefail
-          body="$(mktemp)"
-          code="$(curl -sS -o "$body" -w '%{http_code}' -X POST \
+          api() { curl -sS -o "$2" -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$1"; }
+
+          # 1) 已知站点：GET 200 即 Pages 已开通
+          site="$(mktemp)"; code="$(api "$API/repos/$REPO/pages" "$site")"
+          if [ "$code" = "200" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "### Pages 可用性：通过（站点已存在）" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # 2) 尝试创建站点：200/201/409 都说明可用（409 = 站点已存在）
+          body="$(mktemp)"; code="$(curl -sS -o "$body" -w '%{http_code}' -X POST \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
-            "$API/repos/$REPO/pages" \
-            -d '{"build_type":"workflow"}')"
+            "$API/repos/$REPO/pages" -d '{"build_type":"workflow"}')"
           case "$code" in
             200|201|204|409)
-              # 409 = site 已存在，同样说明可用
               echo "available=true" >> "$GITHUB_OUTPUT"
               echo "### Pages 可用性：通过（HTTP $code）" >> "$GITHUB_STEP_SUMMARY"
-              ;;
-            422|403|404)
-              msg="$(jq -r '.message // "unknown"' "$body")"
-              echo "available=false" >> "$GITHUB_OUTPUT"
-              {
-                echo "### Pages 可用性：阻塞（HTTP $code）"
-                echo ""
-                echo "GitHub API 返回：\`$msg\`"
-                echo ""
-                echo "本仓库为私有仓库时，GitHub Pages 需要 Pro/Enterprise 套餐："
-                echo ""
-                echo "1. 仓库 Settings → General → Danger Zone → Change visibility → Public；或"
-                echo "2. 把 website/ 的构建产物发布到一个公开仓库（如新建 \`cookie-skills-site\`）；或"
-                echo "3. 升级账号套餐后重跑本工作流。"
-                echo ""
-                echo "构建产物已作为 artifact \`website-dist\` 保留，可直接下载预览。"
-              } >> "$GITHUB_STEP_SUMMARY"
-              echo "::error::GitHub Pages 不可用（HTTP $code）：$msg。详见 job summary。"
-              exit 1
-              ;;
-            *)
-              echo "available=false" >> "$GITHUB_OUTPUT"
-              echo "::error::探测 GitHub Pages 失败：HTTP $code $(head -c 300 "$body")"
-              exit 1
+              exit 0
               ;;
           esac
+
+          # 3) 不可用：把仓库事实（可见性/套餐约束）一起说清楚，别只丢一句 403
+          repo="$(mktemp)"; repo_code="$(api "$API/repos/$REPO" "$repo")"
+          visible="$(jq -r 'if .private then "私有" else "公开" end' "$repo" 2>/dev/null || echo "未知")"
+          msg="$(jq -r '.message // "unknown"' "$body" 2>/dev/null || echo "unknown")"
+          reason="Pages 探测失败：HTTP $code（$msg）"
+          [ "$repo_code" = "200" ] && reason="$reason；本仓库为$visible仓库"
+          echo "available=false" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Pages 可用性：阻塞"
+            echo ""
+            echo "- HTTP $code：\`$msg\`"
+            echo "- 仓库可见性：$visible"
+            echo ""
+            echo "GitHub Pages 在**私有**仓库中仅限 Pro / Team / Enterprise 套餐；"
+            echo "免费套餐的私有仓库创建 Pages 站点会被拒（用户令牌探测返回 422"
+            echo "\`Your current plan does not support GitHub Pages for this repository.\`，"
+            echo "工作流令牌则返回 403 \`Resource not accessible by integration\`）。"
+            echo ""
+            echo "要让站点上线，三选一："
+            echo ""
+            echo "1. 仓库 Settings → General → Danger Zone → Change visibility → **Public**，"
+            echo "   然后重跑本工作流；"
+            echo "2. 把 \`website/dist\` 发布到一个**公开**仓库并用 Pages 部署；"
+            echo "3. 升级账号套餐到 Pro/Team/Enterprise 后重跑本工作流。"
+            echo ""
+            echo "本次构建产物已作为 artifact \`website-dist\` 保留，可直接下载预览。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::$reason。详见 job summary（含三种解法）。"
+          exit 1
 
   deploy:
     name: Deploy to GitHub Pages
