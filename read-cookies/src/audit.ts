@@ -78,6 +78,17 @@ export interface AuditFilter {
   limit?: number;
 }
 
+export interface ChainSummary {
+  /** hash of the first hashed record ("" when no record is hashed yet) */
+  head: string;
+  /** hash of the last hashed record */
+  tail: string;
+  /** number of hashed records (legacy pre-versioning records excluded) */
+  count: number;
+  /** records without a hash (written by older versions) */
+  legacy: number;
+}
+
 export interface ChainVerdict {
   ok: boolean;
   /** total records walked (including legacy ones) */
@@ -253,6 +264,43 @@ export class AuditLog {
       total += 1;
     }
     return { groups, total };
+  }
+
+  /** Tip facts a chain anchor signs: first/last hash plus hashed count. */
+  summary(): ChainSummary {
+    const lines = this.allLines();
+    let head = "";
+    let tail = "";
+    let count = 0;
+    let legacy = 0;
+    for (const line of lines) {
+      const parsed = parseLine(line);
+      if (typeof parsed.hash !== "string" || parsed.hash === "") {
+        if (parsed.event !== "corrupt") legacy += 1;
+        continue;
+      }
+      if (count === 0) head = parsed.hash;
+      tail = parsed.hash;
+      count += 1;
+    }
+    return { head, tail, count, legacy };
+  }
+
+  /**
+   * Hash at 1-based position `position` among hashed records ("" when the log
+   * holds fewer hashed records). Used by the anchor to prove the signed prefix
+   * is still intact even after later appends.
+   */
+  hashAt(position: number): string {
+    if (position <= 0) return "";
+    let seen = 0;
+    for (const line of this.allLines()) {
+      const parsed = parseLine(line);
+      if (typeof parsed.hash !== "string" || parsed.hash === "") continue;
+      seen += 1;
+      if (seen === position) return parsed.hash;
+    }
+    return "";
   }
 
   read(limit = 100): AuditEvent[] {

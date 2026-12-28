@@ -57,6 +57,12 @@ export interface WorkspaceLayout {
   manifest: string;
   /** timestamped backups of every workspace file */
   backupsDir: string;
+  /** signed tip of the audit hash chain (HMAC) — the external anchor */
+  auditAnchor: string;
+  /** HMAC key for the audit anchor (0600; fingerprint is reported, never the key) */
+  auditAnchorKey: string;
+  /** latest externally imported witness of the audit chain tip */
+  auditWitness: string;
   /** pending authorization requests */
   authorizeDir: string;
 }
@@ -82,6 +88,9 @@ export function workspaceLayout(root: string = workspaceRoot()): WorkspaceLayout
     authorizeDir: join(root, "authorize"),
     manifest: join(root, "workspace.json"),
     backupsDir: join(root, "backups"),
+    auditAnchor: join(root, "audit-anchor.json"),
+    auditAnchorKey: join(root, "audit-anchor.key"),
+    auditWitness: join(root, "audit-witness.json"),
   };
 }
 
@@ -189,6 +198,9 @@ export function storageStatus(root: string = workspaceRoot(), duckdbDriverAvaila
   add("daemon.json", layout.daemonPid);
   add("store.json", layout.store);
   add("snapshots.json", layout.snapshots);
+  add("audit-anchor.json", layout.auditAnchor);
+  add("audit-anchor.key", layout.auditAnchorKey);
+  add("audit-witness.json", layout.auditWitness);
   add("keepalive.json", layout.keepaliveJobs);
   add("keepalive-history.json", layout.keepaliveHistory);
   return {

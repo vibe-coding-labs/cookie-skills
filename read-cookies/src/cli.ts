@@ -44,6 +44,7 @@ import { homedir } from "node:os";
 import { workspaceLayout, workspaceRoot, ensureWorkspace, storageStatus } from "./workspace.ts";
 import { isDuckDbAvailable, DuckAuditStore } from "./auditstore.ts";
 import { verifyWorkspace, backupWorkspace, listBackups, restoreBackup } from "./storage.ts";
+import { anchorStatus, compareWitness, exportWitness, importWitness, readWitnessFile, signAnchor, verifyAnchor } from "./auditAnchor.ts";
 
 interface CliArgs {
   command: string;
@@ -270,7 +271,13 @@ Options (policy):
 Options (audit / keepalive / services):
   audit show [--limit <n>] [--event <name>] [--audit-host <host>]
         [--token-name <name>] [--since <ISO | 24h>]
-  audit verify        walk the tamper-evidence hash chain; exit 1 on tampering
+  audit verify        walk the tamper-evidence hash chain AND check it against
+                      the signed anchor; exit 1 on tampering or anchor mismatch
+  audit anchor status | sign | export <file> | compare <file> | import <file>
+                      sign the chain tip with an HMAC key kept in the workspace
+                      (0600, only its fingerprint is printed); export a witness
+                      (chain head/tail/count, no audit records) for offline
+                      comparison, import one to cross-check on every verify
   audit clear
   keepalive add --url <u> --name <n> --interval <min> [--indicator <text>]
   keepalive list | history [--job <n>] | keepalive remove --name <name>
@@ -1531,10 +1538,51 @@ async function runAudit(args: CliArgs): Promise<number> {
     process.stdout.write("audit log cleared\n");
     return 0;
   }
+  if (sub === "anchor") {
+    const op = positionalArg(2);
+    const layout = workspaceLayout();
+    const out = (o: unknown): string => JSON.stringify(o, null, 2) + "\n";
+    if (op === "status") {
+      process.stdout.write(out(anchorStatus(layout, log)));
+      return 0;
+    }
+    if (op === "sign") {
+      const anchor = signAnchor(layout, log.summary());
+      log.write({ event: "audit-anchor-sign", detail: `head=${anchor.head.slice(0, 12)} tail=${anchor.tail.slice(0, 12)} count=${anchor.count}` });
+      process.stdout.write(out({ signed: true, signedAt: anchor.signedAt, head: anchor.head, tail: anchor.tail, count: anchor.count, file: layout.auditAnchor }));
+      return 0;
+    }
+    if (op === "export") {
+      const path = args.out2 ?? positionalArg(3);
+      const witness = exportWitness(path, layout, log);
+      process.stdout.write(out({ written: path, exportedAt: witness.exportedAt, head: witness.head, tail: witness.tail, count: witness.count }));
+      return 0;
+    }
+    if (op === "compare") {
+      const path = args.out2 ?? positionalArg(3);
+      const verdict = compareWitness(readWitnessFile(path), layout, log);
+      process.stdout.write(out(verdict));
+      return verdict.ok ? 0 : 1;
+    }
+    if (op === "import") {
+      const path = args.out2 ?? positionalArg(3);
+      const witness = importWitness(path, layout);
+      process.stdout.write(out({ imported: path, head: witness.head, tail: witness.tail, count: witness.count, stored: layout.auditWitness }));
+      return 0;
+    }
+    throw new UsageError("audit anchor status|sign|export <file>|compare <file>|import <file>");
+  }
   if (sub === "verify") {
     const verdict = log.verify();
-    process.stdout.write(JSON.stringify(verdict, null, 2) + "\n");
-    return verdict.ok ? 0 : 1;
+    let anchor;
+    try {
+      anchor = verifyAnchor(workspaceLayout(), log);
+    } catch (err) {
+      anchor = { ok: false, status: "anchor-corrupt" as const, reason: err instanceof Error ? err.message : String(err) };
+    }
+    const combined = { ok: verdict.ok && anchor.ok, chain: verdict, anchor };
+    process.stdout.write(JSON.stringify(combined, null, 2) + "\n");
+    return combined.ok ? 0 : 1;
   }
   if (sub === "report") {
     const report = buildReport(log, auditFilterFrom(args));

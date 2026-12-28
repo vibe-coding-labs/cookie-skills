@@ -19,6 +19,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { AuditLog } from "./audit.ts";
+import { anchorStatus } from "./auditAnchor.ts";
 import { loadUsage } from "./policy.ts";
 import { loadSnapshots } from "./snapshot.ts";
 import { loadConfig } from "./keepalive.ts";
@@ -84,6 +85,32 @@ export function verifyWorkspace(root: string = workspaceRoot()): VerifyReport {
     ));
   } else {
     checks.push(check("audit-chain", true, "no audit log yet", "warning"));
+  }
+
+  // audit anchor: the signed chain tip catches the one gap the chain itself
+  // cannot see — a full truncation followed by recomputing every hash
+  {
+    const anchor = anchorStatus(layout, new AuditLog({ file: layout.auditLog }));
+    if (!existsSync(layout.auditAnchor)) {
+      checks.push(check("audit-anchor", true, "no signed anchor yet (run audit anchor sign for truncation protection)", "warning"));
+    } else {
+      checks.push(check(
+        "audit-anchor",
+        anchor.chain.ok,
+        anchor.chain.ok
+          ? `signed ${anchor.count} records at ${anchor.signedAt}; key fp ${anchor.keyFingerprint ?? "(missing)"}`
+          : `${anchor.chain.status}: ${anchor.chain.reason ?? "anchor does not match the chain"}`,
+      ));
+    }
+    // an imported witness is an extra external expectation — disagreeing with
+    // it is the same severity as an anchor mismatch
+    if (anchor.witness !== null) {
+      checks.push(check(
+        "audit-witness",
+        anchor.witness.ok,
+        anchor.witness.ok ? "local chain matches the imported witness" : `witness ${anchor.witness.status}: ${anchor.witness.reason ?? "mismatch"}`,
+      ));
+    }
   }
 
   // JSON files must parse (tolerant readers elsewhere mask corruption —
