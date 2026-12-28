@@ -29,6 +29,10 @@ import { storeEntriesAsCookieEntries } from "./portablestore.ts";
 import { AuditLog, auditRequest } from "./audit.ts";
 import { evaluateCheck } from "./sessioncheck.ts";
 import { scanLocalStorage } from "./localstorage.ts";
+import { maskKeyValues } from "./keysview.ts";
+import { gateLocalRequest, LocalGateDenied } from "./localgate.ts";
+import { confirmPlaintext, ConfirmationRequired } from "./confirm.ts";
+import { CookieCapError } from "./policy.ts";
 import { importEntries, loadStore, saveStore, getStoreKey, listStores, storeFilePath, rotateStoreKey, defaultStoreFile, encryptWithPassphrase, decryptWithPassphrase, type StoreEntry, type EncryptedFile } from "./portablestore.ts";
 import { loadConfig, saveConfig, addJob, removeJob, startScheduler, loadHistory, type KeepaliveAlertConfig } from "./keepalive.ts";
 import { installService, uninstallService } from "./launchd.ts";
@@ -163,9 +167,12 @@ Options (cookies/list):
   --profile <name>       profile directory filter (repeatable)
   --format <type>        cookies: json (default) | header | netscape;  send: json (default) | text
   --expired              include expired cookies
-  --redact               (default on) mask values as redacted(len=N)
+  --redact               mask values as redacted(len=N) — already the default;
+                         only --reveal (user-confirmed) prints plaintext
   --reveal               print real cookie values — ONLY when the user explicitly
-                         asked for them; every reveal is written to the audit log
+                         asked for them; needs the user's confirmation (typed
+                         "yes" in a TTY, --yes in scripts); every reveal is
+                         written to the audit log
   --limit <n>            max cookies per profile, newest first (default: 1000)
   --count                counts only; never decrypts, never touches the Keychain
 
@@ -180,7 +187,8 @@ Options (send):
   --follow               follow redirects, re-injecting cookies per hop
   --max-redirects <n>    default 5
   --timeout <seconds>    default 30
-  --output <file>        save the raw response body to a file instead of stdout
+  --output <file>        save the response body to a file instead of stdout
+                         (scrubbed like stdout; raw bytes need --no-scrub)
   --no-scrub             return the byte-faithful response: skip the default
                          scrubbing of injected credentials echoed back by the
                          target (the opt-out is written to the audit log)
@@ -204,8 +212,10 @@ Options (check):
 Options (keys):
   --auth-origin <origin> origin to scan, e.g. https://example.com (required)
   --browser <key>        Chromium-family browser (default: chrome)
-  Lists localStorage key NAMES only — values are injected server-side via
-  send --auth-key <key> [--auth-origin <origin>]
+  Lists localStorage key NAMES plus a length fingerprint — never values. Values
+  are injected server-side via send --auth-key <key> [--auth-origin <origin>].
+  --reveal prints the values; it needs the user's confirmation (TTY prompt,
+  or --yes in scripts) and writes a keys_read audit entry.
 
 Options (export/import):
   --domains <a,b>        scope (export)
@@ -274,6 +284,10 @@ Other:
 
 Notes:
   * send/serve are the recommended interface: cookies stay inside this tool.
+  * send/check obey the same policy as the daemon: once a policy file exists,
+    deny/route/default rules apply to every injection — pass --token-file (or
+    READ_COOKIES_TOKEN_FILE) to act as a scoped token; policy.adminCanProxy=false
+    refuses the anonymous local caller. No policy file = historical allow-all.
   * Chromium browsers keep their cookie key in the macOS Keychain: the first
     decryption run pops a consent dialog — the user must click "Always Allow".
     Use --count or the /v1/cookies/count endpoint to avoid triggering it.
@@ -749,6 +763,8 @@ function parseArgs(argv: string[]): CliArgs {
 }
 
 class UsageError extends Error {}
+/** The user declined a plaintext disclosure at the prompt; nothing leaked. */
+class AbortedDisclosure extends Error {}
 
 function extractOptionsFor(args: CliArgs): ExtractOptions {
   return {
@@ -818,6 +834,19 @@ function selectBrowsers(key: string) {
 async function runCookies(args: CliArgs): Promise<CookieGroup[]> {
   const options = extractOptionsFor(args);
   const groups: CookieGroup[] = [];
+  // Plaintext disclosure is the user's act, never the agent's: without a
+  // terminal prompt or an explicit --yes, --reveal is refused BEFORE any
+  // cookie is decrypted, so nothing can leak into the transcript.
+  if (args.reveal) {
+    const ok = await confirmPlaintext("cookies --reveal", {
+      confirmed: args.force,
+      question: "Print cookie values in PLAINTEXT? Type 'yes' to confirm, anything else aborts: ",
+    });
+    if (!ok) {
+      process.stdout.write("aborted — no cookie values were revealed\n");
+      throw new AbortedDisclosure();
+    }
+  }
   // Lifeline default: value output is MASKED unless the user explicitly passed
   // --reveal. Every reveal is audited (fingerprints only) and announced on
   // stderr so it cannot slip into a transcript unnoticed.
@@ -978,6 +1007,7 @@ function formatText(response: ProxyResponse): string {
   if (response.body !== null) lines.push(response.body);
   else if (response.bodyBase64 !== null) lines.push(`(binary body, base64) ${response.bodyBase64}`);
   else if (response.bytes > 0) lines.push(`(${response.bytes} bytes${response.truncated ? ", truncated" : ""})`);
+  if (response.saved !== undefined) lines.push(`(body saved to file: ${response.saved})`);
   if (response.redirectChain.length > 0) {
     lines.push(`# redirects: ${response.redirectChain.map((r) => `${r.status} -> ${r.location}`).join(" | ")}`);
   }
@@ -992,12 +1022,42 @@ async function localCredentialInjector(auth: NonNullable<ProxyRequestSpec["auth"
     .keys.find((k) => k.key === auth.key)?.value ?? null;
 }
 
+/**
+ * Resolve the local gate for one CLI request. `--token-file` from the command
+ * line wins; otherwise the env credential, then the daemon token; a missing
+ * policy file keeps allow-all. Denials become usage errors (exit 2) with the
+ * policy reason, and are already written to the audit log by the gate.
+ */
+function gateFor(args: CliArgs, target: { url: string; authOrigin?: string | null }) {
+  try {
+    return gateLocalRequest(target, browserCookieGatherer, {
+      tokenFile: args.tokenFile === DEFAULT_TOKEN_FILE ? process.env.READ_COOKIES_TOKEN_FILE : args.tokenFile,
+    });
+  } catch (err) {
+    if (err instanceof LocalGateDenied) throw new UsageError(err.message);
+    throw err;
+  }
+}
+
 async function runSend(args: CliArgs): Promise<number> {
-  const response = await executeProxiedRequest(specFor(args), browserCookieGatherer, localCredentialInjector);
+  const spec = specFor(args);
+  // The CLI path is governed by the SAME policy engine as the daemon: a
+  // prompt-injected agent that shells out to `send` must not escape deny
+  // rules, lockdown or token caps (see src/localgate.ts).
+  const gate = gateFor(args, { url: spec.url, authOrigin: spec.auth?.origin ?? null });
+  let response;
+  try {
+    response = await executeProxiedRequest(spec, gate.gather, localCredentialInjector);
+  } catch (err) {
+    if (err instanceof LocalGateDenied) throw new UsageError(err.message);
+    if (err instanceof CookieCapError) throw new UsageError(`policy denied: ${err.message}`);
+    throw err;
+  }
   // Every proxied request is audited — exactly like the daemon path — so
   // bypassing the daemon does not bypass the audit trail.
   auditRequest(new AuditLog(), {
-    tokenFp: "local-cli",
+    tokenFp: gate.tokenFp,
+    tokenName: gate.tokenName,
     url: response.url,
     method: args.method,
     status: response.status,
@@ -1512,13 +1572,22 @@ async function runCheck(args: CliArgs): Promise<number> {
     indicators: args.indicators,
     notIndicators: args.notIndicators,
   };
-  const response = await executeProxiedRequest({
-    url: args.url, browser: args.browser, profiles: args.profiles,
-    followRedirects: true, redactResponse: true,
-  });
+  const gate = gateFor(args, { url: args.url });
+  let response;
+  try {
+    response = await executeProxiedRequest({
+      url: args.url, browser: args.browser, profiles: args.profiles,
+      followRedirects: true, redactResponse: true,
+    }, gate.gather);
+  } catch (err) {
+    if (err instanceof LocalGateDenied) throw new UsageError(err.message);
+    if (err instanceof CookieCapError) throw new UsageError(`policy denied: ${err.message}`);
+    throw err;
+  }
   const result = evaluateCheck(response, rules);
   auditRequest(new AuditLog(), {
-    tokenFp: "local-cli",
+    tokenFp: gate.tokenFp,
+    tokenName: gate.tokenName,
     url: args.url,
     method: "CHECK",
     status: response.status,
@@ -1533,24 +1602,59 @@ async function runCheck(args: CliArgs): Promise<number> {
   return result.loggedIn === false ? 1 : 0;
 }
 
-function runKeys(args: CliArgs): number {
+async function runKeys(args: CliArgs): Promise<number> {
   if (args.authOrigin === null) throw new UsageError("keys requires --auth-origin <origin>");
   const b = findBrowser(args.browser);
   if (b === undefined || b.kind !== "chromium") throw new UsageError("keys requires a Chromium-family --browser");
+  // Values are credentials: the default view is NAMES + length fingerprints.
+  // Plaintext needs --reveal (the user explicitly asked for it), plus the same
+  // interactive confirmation `authorize approve` uses — an agent running in a
+  // shell cannot silently pull Bearer tokens into its context.
+  const reveal = args.reveal;
+  if (reveal) {
+    // Same gate as `cookies --reveal` / plaintext export: one implementation
+    // (confirm.ts) decides whether the user consented, so a future change to
+    // the prompt cannot drift between the three disclosure surfaces.
+    const ok = await confirmPlaintext("localStorage values", {
+      confirmed: args.force,
+      question: "Print local storage values in PLAINTEXT? Type 'yes' to confirm, anything else aborts: ",
+    });
+    if (!ok) {
+      process.stdout.write("aborted — no values were revealed\n");
+      return 0;
+    }
+  }
   const { keys, corruptBlocks, filesScanned } = scanLocalStorage(b.userDataDir, args.authOrigin);
   new AuditLog().write({
     event: "keys_read",
-    detail: `browser=${args.browser} origin=${args.authOrigin} keys=${keys.length} corruptBlocks=${corruptBlocks}`,
+    detail: `browser=${args.browser} origin=${args.authOrigin} keys=${keys.length} corruptBlocks=${corruptBlocks} revealed=${reveal}`,
   });
-  const out = args.redact
-    ? keys.map((k) => ({ key: k.key, source: k.source }))
-    : keys;
-  process.stdout.write(JSON.stringify({ origin: args.authOrigin, filesScanned, corruptBlocks, keys: out }, null, 2) + "\n");
+  if (reveal && keys.length > 0) {
+    process.stderr.write(`read-cookies: ${keys.length} localStorage value(s) printed to stdout in PLAINTEXT — keep them out of logs, transcripts, and tickets.\n`);
+  }
+  // Masked unless the user asked for plaintext: --reveal is the only switch.
+  // (`--redact` is accepted on every command but adds nothing here — masks are
+  // the default already — so it must never be the thing that reveals.)
+  const out = reveal ? keys : maskKeyValues(keys);
+  process.stdout.write(JSON.stringify({ origin: args.authOrigin, filesScanned, corruptBlocks, revealed: reveal, keys: out }, null, 2) + "\n");
   return 0;
 }
 
 async function runExport(args: CliArgs): Promise<number> {
   if (!args.confirm) throw new UsageError("export moves credentials — pass --confirm to acknowledge");
+  // A passphrase-encrypted export stays unreadable without the key; a
+  // plaintext export hands the cookies to anyone who can read the file, so
+  // it needs the same consent as --reveal.
+  if (args.passphrase === null || args.passphrase === "") {
+    const ok = await confirmPlaintext("plaintext export", {
+      confirmed: args.force,
+      question: "Write cookie values to a PLAINTEXT file? Type 'yes' to confirm, anything else aborts: ",
+    });
+    if (!ok) {
+      process.stdout.write("aborted — nothing was exported\n");
+      return 0;
+    }
+  }
   const options = { domains: args.domains, names: [], profiles: args.profiles, includeExpired: args.includeExpired, limit: 0, redact: false };
   const entries: StoreEntry[] = [];
   for (const b of selectBrowsers(args.browser)) {
@@ -1854,7 +1958,7 @@ async function main(): Promise<number> {
     if (args.command === "snapshot") return runSnapshot(args);
     if (args.command === "authorize") return await runAuthorize(args);
     if (args.command === "storage") return await runStorage(args);
-    if (args.command === "keys") return runKeys(args);
+    if (args.command === "keys") return await runKeys(args);
     if (args.command === "export") return await runExport(args);
     if (args.command === "import") return runImport(args);
     if (args.command === "keepalive") return runKeepalive(args);
@@ -1883,6 +1987,13 @@ async function main(): Promise<number> {
     if (err instanceof UsageError) {
       process.stderr.write(`error: ${err.message}\n\n${USAGE}`);
       return 2;
+    }
+    if (err instanceof ConfirmationRequired) {
+      process.stderr.write(`error: ${err.message}\n`);
+      return 2;
+    }
+    if (err instanceof AbortedDisclosure) {
+      return 0;
     }
     throw err;
   }

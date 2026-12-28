@@ -62,9 +62,12 @@ paternalism. Domain-scoped injection (invariant 1) always applies regardless.
 Known bounds: only *exact substring* matches are replaced, and secrets shorter
 than 8 bytes are skipped in free text (a 1–4 character value would corrupt
 documents while adding no safety — such values stay protected by domain
-scoping). Arbitrary binary downloaded via `saveTo` is written to a local file
-without scanning (it is not shown to the agent by the tool; the agent could
-read the file itself only by leaving the tool — see out-of-scope).
+scoping). `saveTo` / CLI `--output` is a disclosure surface like stdout: the
+file written is the *scrubbed* response (text decoded then scrubbed, binary
+scrubbed at base64 alignment, response headers and the reported URL scrubbed
+too), and the tool reports what went to disk in `saved`. Only an explicit
+`scrubSecrets: false` (`send --no-scrub`, audited as `scrub=off`) writes the
+byte-faithful body.
 
 ### 3. No endpoint returns credential material
 
@@ -76,10 +79,46 @@ fresh tokens) and returns a tri-state verdict.
 ### 4. Explicit export is masked by default and audited when not
 
 The `cookies` command masks every value as `redacted(len=N)` unless the user
-passes `--reveal` on the command line. A `--reveal` run writes a `cookie-export`
-event to the audit log (browser, domain filter, count, format — no values) and
-prints a plaintext warning to stderr so it cannot slip into a transcript
-unnoticed. `export` (portable store) additionally requires `--confirm`.
+passes `--reveal` on the command line. Moreover `--reveal` itself is a
+**confirmed act**: in a TTY the command asks `Print cookie values in PLAINTEXT?
+Type 'yes' to confirm` and shows nothing unless the user types `yes`/`y`; a
+non-interactive session (an agent shell, CI) is refused with
+`refusing to disclose plaintext (cookies --reveal) in a non-interactive session
+— the user must confirm; re-run with --yes after they did` and exit code 2, so
+an agent cannot reveal values by piping its own input. The same gate guards
+`keys --reveal` (localStorage values) and `export` without `--passphrase`
+(plaintext portable export); the encrypted `export --passphrase` path does not
+need the interactive prompt because its output is ciphertext. A confirmed
+`--reveal` writes a `cookie-export` event to the audit log (browser, domain
+filter, count, format — no values) and prints a plaintext warning to stderr so
+it cannot slip into a transcript unnoticed. `export` (portable store)
+additionally requires `--confirm`.
+
+### 4b. Every entry point is gated, not just the daemon
+
+There are three ways an agent can reach cookie injection, and all three
+evaluate the same policy and write the same audit trail:
+
+- **Daemon** (`/v1/request`, `/v1/check`): bearer token (admin or scoped),
+  `evaluate()` → `adminCanProxy` check → token cookie controls
+  (`maxCookies` / `cookieNames`), with every redirect hop re-scoped.
+- **CLI** (`send` / `check`): an agent that can run a shell could bypass the
+  daemon, so the local path funnels through `gateLocalRequest` — identity
+  from `--token-file` / `READ_COOKIES_TOKEN_FILE` (or anonymous-local, which is
+  treated as the admin identity), the same `evaluate()` + `adminCanProxy` +
+  cookie controls + rate/budget limits, and the same audit events
+  (`tokenFp=local-cli` for anonymous callers). Without a policy file the
+  historical local behaviour (allow, no token) is kept.
+- **MCP stdio** (`cookies_proxy_request` / `cookies_check`): the process
+  boundary is the authorization (there is no bearer token to present), so the
+  caller holds the admin identity — which is why `adminCanProxy=false`
+  (lockdown) must stop these tools too. It does, with an explainable error
+  pointing at scoped tokens; read-only tools (`cookies_count`) stay usable, and
+  `policy defaults` (`--max-cookies` / `--cookie-names`) constrain MCP injection
+  as well.
+
+An agent therefore cannot pick a weaker entry point: lockdown, deny rules,
+token caps and audit coverage follow it to every surface.
 
 ### 5. Audit everything, store nothing — and prove it wasn't edited
 
@@ -163,7 +202,12 @@ Scoped tokens can additionally be constrained at issue time —
 "agents only get explicitly minted scoped tokens": the policy default denies,
 and the admin token becomes management-only (`adminCanProxy=false` — it can
 still read policy/audit/metrics/counts, but `/v1/request` and `/v1/check`
-return 403). Handing an agent the admin token then grants it nothing to
+return 403). `adminCanProxy=false` is enforced on every injection entry point,
+not just the daemon: the local CLI (`send`/`check`) and the MCP stdio server
+(`cookies_proxy_request`/`cookies_check`) refuse the same way and explain that
+a scoped token is required. Read-only surfaces (`cookies_count`, policy/audit
+reads) stay available; `policy defaults` (`--max-cookies` / `--cookie-names`)
+apply to MCP injection too. Handing an agent the admin token then grants it nothing to
 inject with; a leaked scoped token is fenced by domain, path, expiry,
 budget, rate, name allowlist and cookie cap, and every one of those denials
 is audited with the token fingerprint.
@@ -187,7 +231,7 @@ SIGTERM/SIGINT with a final audit event.
 - **Non-exact / short-value reflection.** Sites that transform values (hash,
   truncate, split) before echoing them defeat substring matching; values under
   8 bytes are not scrubbed from free text at all.
-- **`saveTo` files** bypass body scrubbing (bytes never enter the response).
+- **`saveTo --no-scrub`** writes the raw response to disk by explicit choice; the opt-out is audited (`scrub=off`) and reported as `saved: "raw (scrub disabled)"`. Exact-substring limits above apply to the scrubbed path.
 - The audit hash chain is tamper-evident, not tamper-proof (see invariant 5).
 - `/v1/metrics` (admin token only) exposes operational counters and latency
   percentiles only — no hosts, URLs, token names or values by construction.
@@ -198,9 +242,15 @@ SIGTERM/SIGINT with a final audit event.
 
 `npm test` in `read-cookies/` includes dedicated suites: `test/redact.test.ts`
 (body/header/redirect/URL scrubbing, base64 alignments, short-value cutoff,
-byte-faithful opt-out) and `test/platform2.test.ts` (audit chain tamper
-detection + legacy tolerance + query filters, token expiry/rotation/validation,
-usage budgets, CRLF header rejection, downgrade detection, charset decoding,
-JWT pattern scrubbing, rate-limit/429, budget/403, concurrency/503). Run
-`npm run typecheck && npm test` — both green is the minimum bar for any change
-touching the request path.
+byte-faithful opt-out), `test/platform15.test.ts` (localStorage values masked
+by default; `keys --reveal` refused without confirmation, revealed after the
+user types "yes" in a real PTY), `test/platform17.test.ts` (plaintext confirmation gate
+for `cookies --reveal` / `keys --reveal` / plaintext export — including a real
+PTY run), `test/platform18.test.ts` (saveTo/`--output` scrubbed on disk,
+`--no-scrub` byte-faithful and audited), `test/platform19.test.ts` (MCP honours
+`adminCanProxy` and policy cookie defaults, over dispatch and stdio), and
+`test/platform2.test.ts` (audit chain tamper detection + legacy tolerance +
+query filters, token expiry/rotation/validation, usage budgets, CRLF header
+rejection, downgrade detection, charset decoding, JWT pattern scrubbing,
+rate-limit/429, budget/403, concurrency/503). Run `npm run typecheck && npm test`
+— both green is the minimum bar for any change touching the request path.

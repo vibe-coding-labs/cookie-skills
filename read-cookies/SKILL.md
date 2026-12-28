@@ -41,11 +41,15 @@ python3 sdk/python/read_cookies_client.py request --url https://api.github.com/u
 node sdk/node/read-cookies-client.mjs request --url https://api.github.com/user
 ```
 
-### 3. `cookies` — 直接取值（值默认脱敏；仅在用户明确要求时加 `--reveal`）
+### 3. `cookies` — 直接取值（值默认脱敏；`--reveal` 需用户确认）
 
 ```bash
 node src/cli.ts cookies --browser chrome --domain github.com --format header           # 值显示为 redacted(len=N)
-node src/cli.ts cookies --browser chrome --domain github.com --format header --reveal  # 打印真实值（写审计 + stderr 警告）
+# 以下命令会向 Agent 输出明文，属于"用户必须批准"的操作，不要自行执行：
+#   cookies --reveal（终端键入 yes 才揭示；非交互会话拒绝，需 --yes）
+#   keys --reveal（localStorage 值，同上）
+#   export（明文便携导出，需 --confirm + 用户确认）
+# 每次揭示/明文导出都写审计并打印 PLAINTEXT 警告。
 ```
 
 ## 辅助命令（不解密、不触发钥匙串弹窗）
@@ -64,8 +68,8 @@ node src/cli.ts cookies --browser chrome --domain github.com --count # 匹配条
 | `--name <name>` | 精确匹配 Cookie 名，可重复 |
 | `--profile <name>` | 只读指定 profile 目录（如 `Default`） |
 | `--format <type>` | cookies: `json`/`header`/`netscape`；send: `json`/`text` |
-| `--expired` / `--redact` / `--reveal` / `--limit <n>` / `--count` | 含过期 / 脱敏（**值默认就脱敏**）/ 打印真实值（需用户明确要求，写审计）/ 限量（默认 1000，按创建时间倒序）/ 只计数 |
-| send 专用 | `--method`（任意动词含 WebDAV）`--data <体\|@文件>` `--data-binary @文件`（二进制）`--json <体>` `--param "k=v"` `--header "K: V"` `--follow` `--max-redirects` `--timeout <秒>` `--output <文件>` |
+| `--expired` / `--redact` / `--reveal` / `--limit <n>` / `--count` | 含过期 / 脱敏（**值默认就脱敏**）/ 打印真实值（**需用户在终端键入 yes 确认；非交互会话拒绝，Agent 不得自行传 --yes 代批**；写审计）/ 限量（默认 1000，按创建时间倒序）/ 只计数 |
+| send 专用 | `--method`（任意动词含 WebDAV）`--data <体\|@文件>` `--data-binary @文件`（二进制）`--json <体>` `--param "k=v"` `--header "K: V"` `--follow` `--max-redirects` `--timeout <秒>` `--output <文件>`（落盘的是脱敏后的响应；原始字节需显式 `--no-scrub`，写审计） |
 | serve 专用 | `--port <n>`（默认 7666）`--token-file <路径>` `--rotate-token` |
 
 ## 推荐工作流
@@ -114,7 +118,7 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 - **存储运维**：`storage verify` 一键体检（审计哈希链、全部 JSON 可解析、文件权限 0600、manifest 存在——坏数据不再被容错读取静默吞掉）；`storage backup --keep n` 原子文件快照（自动清理只留最新 n 份，子目录一并覆盖），`storage restore <名> --confirm` 恢复（增量覆盖，恢复后请 verify）；manifest `workspace.json` 记录 schema 版本与创建时间；
 - **Workspace 存储层**：`src/workspace.ts` 是所有落盘路径的唯一来源——用户主目录下的隐藏目录 `~/.read-cookies`（`READ_COOKIES_HOME` 可重定向）统一承载审计（JSONL 源 + audit.duckdb 分析副本）、policy/usage、加密凭证库、快照、agent 凭证、daemon pid 等；路径一律函数解析（绝不模块加载期冻结）；`storage status` 展示布局与 DuckDB 可用性；
 - **审计全覆盖**：授权 token 的**申请**（authorize_request：agent/域名/申请码）、授予/吊销/清理、每次 Cookie **读取**（cookie_read：browser/域名/数量，含 --count）、send/check 代理请求（CLI 与 daemon 同一审计，tokenFp=local-cli 标记本地直连）、localStorage key 列举（keys_read）、count（域名+数量）——不跑 daemon 也逃不掉审计；JSONL、5MB 轮转、0600，绝不记录 Cookie 名/值，URL query 强制剥除；sha256 哈希链防篡改（`audit verify`，支持多进程交错写入与分段重启）；`audit query` 支持组合条件（`--since/--until/--method/--status <N>|<Nxx>/--redactions-min/--detail/--token-name/--host`）、`--group-by event|host|tokenName|method|status` 分组统计、`--export <file>` 导出 RFC 风格 CSV（只含脱敏后的审计字段）；
-- **MCP**：`node src/cli.ts mcp` 提供三个工具（proxy_request/count/check），进程边界即授权，同样走策略与审计；
+- **MCP**：`node src/cli.ts mcp` 提供三个工具（proxy_request/count/check），进程边界即授权，同样走策略与审计；`adminCanProxy=false`（lockdown）对 MCP 同样生效——proxy/check 直接返回 isError 并指路 scoped token，只读的 count 不受影响；`policy defaults --max-cookies/--cookie-names` 也约束 MCP 注入；
 - **便携库**：`store.json` AES-256-GCM 加密落盘，密钥优先存登录钥匙串（`security` 一次性授权）；export 需要 `--confirm`；import 支持 `--merge skip|replace` 冲突策略（默认 skip：已有条目不被导入覆盖）与 `--store <name>` 命名多库（`store.<name>.json`，`serve --store <name>` 可把命名库并入 daemon 注入池）；`store list` 清单、`store rotate-key` 换新 32 字节密钥并整体重加密（设置 READ_COOKIES_STORE_KEY 时拒绝执行）。
 - **会话快照**：`snapshots.json`（0600，上限 100 条）按 host+name+path 记录 Cookie 身份与值哈希（sha256 前 16 位），`snapshot diff` 区分新增/移除/值轮换/未变——可回答"会话是否被轮换/过期"而值从不落盘；
 - **策略解释器**：`explainPolicy` 与 evaluate() 逐阶段同构（deny-rules → routes → token-scope/domains/paths → allow-rules → default），返回每步命中详情与最终判定一致性核验（`agreesWithEvaluate`，按 token 名追踪时为 null——无法用明文重放 evaluate）；
@@ -124,8 +128,8 @@ node src/cli.ts mcp                         # MCP stdio server：tools = proxy_r
 
 - **域名作用域**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only Cookie 不发给子域，secure Cookie 不发 http），重定向逐跳重新匹配，跨域自动丢弃 `authorization`——github 的 Cookie 不可能被带去别的域名；
 - **响应剥离与回显脱敏**：上游的 `Set-Cookie` 被丢弃（只报数量），所有端点都不返回 Cookie 名/值；本请求注入过的每个 Cookie 值/localStorage 凭证都会登记，响应体（含 base64）、响应头、重定向 Location 与最终 URL 默认做字面值扫描，命中即替换为 `[REDACTED:*]` 并计数进审计——echo 端点/调试页把值回显进响应默认也读不到；**是否脱敏由调用方决定**：`send --no-scrub`（或 spec `scrubSecrets:false`）可拿字节级原样响应，关闭行为写审计（`scrub=off`）；域名作用域注入不受影响；
-- **导出默认脱敏**：`cookies` 命令默认把值显示为 `redacted(len=N)`，`--reveal` 才输出明文，且每次 reveal 写审计日志并向 stderr 告警；
-- **本地隔离**：daemon 只监听 127.0.0.1，除 `/health` 外都要求 Bearer token（自动生成于 `~/.read-cookies/token`，0600）。
+- **导出默认脱敏**：`cookies` 命令默认把值显示为 `redacted(len=N)`，`--reveal` 才输出明文——揭示是需要用户确认的动作（终端键入 yes，非交互会话拒绝），每次 reveal 写 `cookie-export` 审计并向 stderr 打印 PLAINTEXT 警告；`keys --reveal` 与明文 `export` 同样走确认门；
+- **本地隔离**：daemon 只监听 127.0.0.1，除 `/health` 外都要求 Bearer token（自动生成于 `~/.read-cookies/token`，0600）；本地 CLI `send`/`check` 与 daemon 走同一 `gateLocalRequest` 策略（deny/lockdown/cookie 上限/审计），不跑 daemon 也绕不过去。
 
 ## 实现原理（借鉴 HackBrowserData 的读取链路）
 

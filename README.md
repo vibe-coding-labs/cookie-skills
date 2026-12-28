@@ -85,7 +85,8 @@ node src/cli.ts list
 node src/cli.ts cookies --browser chrome --domain github.com --count
 
 # Explicit value export (only when the user explicitly asks; values are
-# masked unless --reveal is passed)
+# masked unless --reveal is passed, and --reveal asks the user to type "yes"
+# in a terminal — scripted/agent sessions are refused unless they pass --yes)
 node src/cli.ts cookies --browser chrome --domain github.com --format header --reveal
 ```
 
@@ -99,14 +100,15 @@ Agent ◀──(response only)────   ◀──────────�
 - **Domain-scoped injection**: only cookies matching the target URL's domain suffix are sent (host-only cookies don't go to subdomains, secure cookies don't go over http); redirects are re-matched hop by hop, and `authorization` is dropped on cross-origin redirects;
 - **Response stripping**: upstream `Set-Cookie` is discarded (only the count is reported); no endpoint ever returns cookie names or values;
 - **Echo scrubbing (default on, caller decides)**: every value injected during a request is registered in-process, and the response is scanned for those literal values before it reaches the agent — body (including base64 at all three byte alignments), response header values, redirect `Location`s and the final URL. Hits are replaced with `[REDACTED:cookie-value]` / `[REDACTED:credential]` and counted into the audit log. When a flow genuinely needs the byte-faithful response, the caller passes `scrubSecrets: false` (or `send --no-scrub`); the opt-out is audited (`scrub=off`) and domain-scoped injection is unaffected;
-- **Export masked by default**: the `cookies` command prints `redacted(len=N)` unless the user explicitly passes `--reveal` — which is announced on stderr and written to the audit log;
+- **Export masked by default**: the `cookies` command prints `redacted(len=N)` unless the user explicitly passes `--reveal` — and revealing is a confirmed act: the terminal asks the user to type `yes`, non-interactive sessions are refused (so an agent cannot self-approve), and every reveal is announced on stderr and written to the audit log;
+- **Every entry point gated**: the daemon, the local CLI (`send`/`check`) and the MCP stdio server all evaluate the same policy — deny rules, lockdown (`adminCanProxy=false`), token cookie caps/name allowlists and audit events — so an agent cannot pick a weaker path; `saveTo`/`--output` writes the scrubbed response to disk (raw bytes only via an explicit, audited `--no-scrub`);
 - **Local isolation**: the daemon listens on 127.0.0.1 only; its bearer token is auto-generated at `~/.read-cookies/token` (0600).
 
 Full threat model — guarantees, honest limits, and the caller-controlled scrub toggle — in [read-cookies/docs/security.md](read-cookies/docs/security.md).
 
 **Ground rules:**
 
-- Cookies are login credentials: only use this on machines you own or have explicit authorization to use, and comply with local laws. If you explicitly export values, never write them into logs or transmit them externally (a `--redact` mode is provided).
+- Cookies are login credentials: only use this on machines you own or have explicit authorization to use, and comply with local laws. If you explicitly export values, never write them into logs or transmit them externally (values are masked by default; `--reveal` needs the user's typed confirmation).
 - Chromium cookie decryption keys live in the macOS keychain; the first read triggers a system authorization prompt that the user must confirm — declining yields metadata only.
 - Safari data is protected by macOS TCC; grant "Full Disk Access" to the hosting terminal.
 
@@ -118,7 +120,7 @@ Full threat model — guarantees, honest limits, and the caller-controlled scrub
 - **localStorage credentials**: `keys` lists key names (no values), `send --auth-key` injects a localStorage token as a Bearer header (likewise never leaves the process)
 - **Portable credential stores**: `export/import` (AES-256-GCM + scrypt; export requires `--confirm`); imported stores become daemon injection sources, with `--merge skip|replace` conflict policy, named stores (`--store <name>`, injectable by the daemon via `serve --store`), master-key rotation (`store rotate-key`) and an admin-only Prometheus `/v1/metrics` endpoint (status classes, denials, redactions, latency percentiles — no hosts, no URLs)
 - **Keepalive**: `keepalive` refreshes sessions on a schedule with exponential backoff on failure; every run lands in a per-job execution history (`keepalive history`), and failure alerts page a webhook or command on the ok→fail transition and every Nth consecutive failure, with a configurable cooldown window to stop alert storms
-- **MCP server**: `node src/cli.ts mcp` — the `proxy_request / count / check` tools, so MCP-native agents need zero code
+- **MCP server**: `node src/cli.ts mcp` — the `proxy_request / count / check` tools, so MCP-native agents need zero code; lockdown (`adminCanProxy=false`) stops proxy/check and policy cookie defaults (`--max-cookies` / `--cookie-names`) constrain injection here too
 - **Lifecycle**: `status/stop` (pid file), `install-service` (LaunchAgent, survives reboots)
 
 ## Documentation

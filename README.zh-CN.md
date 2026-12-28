@@ -83,7 +83,8 @@ node src/cli.ts mcp
 node src/cli.ts list
 node src/cli.ts cookies --browser chrome --domain github.com --count
 
-# 显式导出值（仅在用户明确要求时；值默认脱敏，--reveal 才输出明文）
+# 显式导出值（仅在用户明确要求时；值默认脱敏，--reveal 才输出明文，
+# 且在终端里会要求用户键入 yes —— 非交互会话一律拒绝，除非显式 --yes）
 node src/cli.ts cookies --browser chrome --domain github.com --format header --reveal
 ```
 
@@ -97,14 +98,15 @@ Agent ◀──(只有响应)─────────   ◀──────
 - **域名作用域注入**：只注入与目标 URL 域名后缀匹配的 Cookie（host-only 不发子域、secure 不发 http）；重定向逐跳重新匹配，跨域丢弃 `authorization`；
 - **响应剥离**：上游 `Set-Cookie` 被丢弃（只报数量），所有端点不返回 Cookie 名/值；
 - **回显脱敏（默认开启，调用方决定）**：本请求注入过的每个值都在进程内登记，响应返回 Agent 前做字面值扫描——响应体（含 base64 三种字节对齐）、响应头、重定向 Location、最终 URL 全覆盖，命中替换为 `[REDACTED:cookie-value]` / `[REDACTED:credential]` 并计数进审计。流程确实需要原样字节时，调用方传 `scrubSecrets:false`（或 `send --no-scrub`）拿字节级原样响应——关闭行为写审计（`scrub=off`），域名作用域注入不受影响；
-- **导出默认脱敏**：`cookies` 命令默认显示 `redacted(len=N)`，用户显式传 `--reveal` 才输出明文——同时写审计日志并向 stderr 告警；
+- **导出默认脱敏**：`cookies` 命令默认显示 `redacted(len=N)`，用户显式传 `--reveal` 才输出明文——而揭示本身是需要确认的动作：终端里要先键入 `yes`，非交互会话（Agent shell、CI）直接拒绝（Agent 无法自问自答批准），每次揭示都向 stderr 告警并写入审计；
+- **所有入口同一把锁**：daemon、本地 CLI（`send`/`check`）、MCP stdio 三个入口都走同一策略——deny 规则、lockdown（`adminCanProxy=false`）、token 的 Cookie 上限/名单与审计事件，Agent 无法挑一个更弱的入口绕过；`saveTo`/`--output` 落盘写的是脱敏后的响应（要原始字节必须显式、且被审计的 `--no-scrub`）；
 - **本地隔离**：daemon 只监听 127.0.0.1，Bearer token 自动生成于 `~/.read-cookies/token`（0600）。
 
 完整威胁模型（保证什么 / 不保证什么）见 [read-cookies/docs/security.md](read-cookies/docs/security.md)。
 
 **使用边界**：
 
-- Cookie 等同登录凭据：只在你拥有/获得明确授权的机器上使用，遵守当地法律；显式导出值时不要写入日志或对外传输（提供 `--redact` 脱敏模式）。
+- Cookie 等同登录凭据：只在你拥有/获得明确授权的机器上使用，遵守当地法律；显式导出值时不要写入日志或对外传输（值默认脱敏；`--reveal` 需用户本人在终端键入 yes 确认）。
 - Chromium Cookie 的解密密钥存于 macOS 钥匙串，首次读取会弹系统授权框，需用户本人确认；拒绝则只输出元数据。
 - Safari 数据受 macOS TCC 保护，需给宿主终端授予「完全磁盘访问权限」。
 
@@ -116,7 +118,7 @@ Agent ◀──(只有响应)─────────   ◀──────
 - **localStorage 凭证**：`keys` 列出 key 名（无值），`send --auth-key` 把 localStorage token 注入为 Bearer（同样不出进程）
 - **便携凭证库**：`export/import`（AES-256-GCM + scrypt，export 需 `--confirm`），导入后成为 daemon 注入源；`--merge skip|replace` 控制冲突策略，`--store <name>` 多命名库（`serve --store` 可并入 daemon 注入池），`store rotate-key` 主密钥轮换，外加仅 admin 可见的 Prometheus `/v1/metrics` 指标端点（状态类分布、拒绝/脱敏计数、延迟分位——无主机无 URL）
 - **保活调度**：`keepalive` 周期性保活会话，失败指数退避，结果进审计；每次执行写入任务历史（`keepalive history`），失败告警钩子在 ok→fail 转换及每 N 次连续失败时触发（webhook 或命令），支持冷却窗口防告警风暴
-- **MCP server**：`node src/cli.ts mcp` —— `proxy_request / count / check` 三个工具，MCP 原生 Agent 免写代码
+- **MCP server**：`node src/cli.ts mcp` —— `proxy_request / count / check` 三个工具，MCP 原生 Agent 免写代码；lockdown（`adminCanProxy=false`）同样拦截 proxy/check，`policy defaults`（`--max-cookies`/`--cookie-names`）也约束 MCP 注入
 - **生命周期**：`status/stop`（pid 文件）、`install-service`（LaunchAgent 开机常驻）
 
 ## 文档导航

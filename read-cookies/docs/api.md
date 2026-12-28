@@ -150,7 +150,7 @@ node src/cli.ts audit query --redactions-min 1 --detail timeout --export out.csv
 
 ### 已知限制
 
-- daemon 请求体上限 10 MiB（`/v1/request` 的 JSON 本体）；响应内联超过 1 MiB 会截断（`truncated: true`），大文件走 `saveTo`/CLI `--output` 落盘
+- daemon 请求体上限 10 MiB（`/v1/request` 的 JSON 本体）；响应内联超过 1 MiB 会截断（`truncated: true`），大文件走 `saveTo`/CLI `--output` 落盘——落盘内容是**脱敏后**的响应（响应体按文本/二进制规则 scrub，响应头与 url 同样 scrub），`saved` 字段说明落盘结果；需要字节级原样时显式 `scrubSecrets:false`（`--no-scrub`，审计记 `scrub=off`）
 - 出站代理：暂不支持 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量，请求从本机直连目标
 
 ### POST /v1/check

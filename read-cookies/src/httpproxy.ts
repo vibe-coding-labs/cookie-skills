@@ -110,6 +110,8 @@ export interface ProxyResponse {
   elapsedMs: number;
   /** literal occurrences of injected credentials scrubbed from body/headers/redirects */
   redactedOccurrences: number;
+  /** what went to disk when saveTo was used (the agent can read it back) */
+  saved?: string;
 }
 
 /** Result of gathering cookies for one request hop. Values never leave here except inside the header. */
@@ -485,19 +487,49 @@ export async function executeProxiedRequest(
       const raw = Buffer.from(await response.arrayBuffer());
       if (spec.saveTo !== undefined) {
         const { writeFileSync } = await import("node:fs");
-        writeFileSync(spec.saveTo, raw);
-        // Raw bytes go to a local file, not to the agent's context; scanning
-        // arbitrary binary for secrets is best-effort at best (see
-        // docs/security.md). The URL is scrubbed like every other surface,
-        // unless the caller disabled scrubbing for this request.
+        // Disk is a disclosure surface too: the agent can read the file back,
+        // so the same echo-scrubbing that guards stdout applies here. The
+        // file holds the SCRUBBED response (text bodies decoded then scrubbed,
+        // binary base64-decoded then scrubbed); only an explicit
+        // scrubSecrets:false (audited upstream as scrub=off) writes raw bytes.
+        let savedBytes = raw;
+        let saveHits = 0;
+        if (spec.scrubSecrets !== false) {
+          if (isTextual(contentType)) {
+            const text = decodeBody(raw, contentType);
+            const scrubbed = scrubber.scrubText(text);
+            savedBytes = Buffer.from(scrubbed.text, "utf8");
+            saveHits = scrubbed.hits;
+          } else {
+            const encoded = raw.toString("base64");
+            const scrubbed = scrubber.scrubBase64(encoded);
+            savedBytes = Buffer.from(scrubbed.text, "base64");
+            saveHits = scrubbed.hits;
+          }
+        }
+        writeFileSync(spec.saveTo, savedBytes);
+        // The URL is scrubbed like every other surface, unless the caller
+        // disabled scrubbing for this request.
         const safeUrlSave = spec.scrubSecrets !== false
           ? scrubber.scrubText(currentUrl.toString())
           : { text: currentUrl.toString(), hits: 0 };
+        // Response headers can reflect the request too (a debug header echoing
+        // the Cookie/Authorization value) — same treatment as the stdout path.
+        let safeRecord = record;
+        let headerHits = 0;
+        if (spec.scrubSecrets !== false) {
+          safeRecord = {};
+          for (const [name, value] of Object.entries(record)) {
+            const scrubbed = scrubber.scrubText(value);
+            safeRecord[name] = scrubbed.text;
+            headerHits += scrubbed.hits;
+          }
+        }
         return {
           url: safeUrlSave.text,
           status: response.status,
           statusText: response.statusText,
-          headers: record,
+          headers: safeRecord,
           setCookieCount,
           contentType,
           body: null,
@@ -507,7 +539,10 @@ export async function executeProxiedRequest(
           redirectChain,
           truncated: false,
           elapsedMs: Date.now() - started,
-          redactedOccurrences: safeUrlSave.hits,
+          redactedOccurrences: saveHits + headerHits + safeUrlSave.hits,
+          saved: spec.scrubSecrets !== false
+            ? `scrubbed (${saveHits} value occurrence(s) replaced)`
+            : "raw (scrub disabled)",
         };
       }
       const textual = isTextual(contentType);

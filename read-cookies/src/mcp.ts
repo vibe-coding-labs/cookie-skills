@@ -14,9 +14,9 @@
  * server is the authorized party), which matches the MCP stdio threat model.
  */
 import { createInterface } from "node:readline";
-import { executeProxiedRequest, type ProxyRequestSpec } from "./httpproxy.ts";
+import { executeProxiedRequest, type CookieGatherer, type ProxyRequestSpec } from "./httpproxy.ts";
 import { countCookies } from "./server.ts";
-import { loadPolicy, evaluate, tokenFingerprint, type Policy } from "./policy.ts";
+import { loadPolicy, evaluate, tokenFingerprint, CookieCapError, type Policy } from "./policy.ts";
 import { AuditLog, auditRequest } from "./audit.ts";
 import { evaluateCheck, type CheckResult, type CheckRules } from "./sessioncheck.ts";
 
@@ -96,11 +96,48 @@ export function toolDefinitions(): McpToolDefinition[] {
   ];
 }
 
+/**
+ * Same gate the daemon and local CLI apply: adminCanProxy=false makes the
+ * admin identity management-only. The MCP stdio process IS the user's own
+ * session, so it holds the admin identity — which is exactly why lockdown
+ * must reach it too, otherwise a prompt-injected agent that can talk to MCP
+ * bypasses `policy lockdown`.
+ */
+const adminProxyDeniedMessage =
+  "policy denied: the admin identity is management-only (adminCanProxy=false) — mint a scoped token with `policy token add`, point READ_COOKIES_TOKEN_FILE at it, and run the daemon/CLI instead of MCP stdio (MCP carries no scoped identity)";
+
+/**
+ * Cookie quantity controls for MCP. Unlike the daemon, MCP carries no bearer
+ * token, so the only identity is admin — whose token-level caps are exempt by
+ * design. The policy-wide `defaults` (maxCookies / cookieNames) are still
+ * meaningful as a guardrail for the local session, so they apply here:
+ * exceeding maxCookies raises CookieCapError (403 semantics, never a silent
+ * truncate); cookieNames narrows the candidate set first.
+ */
+function withMcpCookieControls(base: CookieGatherer, policy: Policy): CookieGatherer {
+  const defaults = policy.defaults;
+  if (defaults === undefined) return base;
+  const maxCookies = defaults.maxCookies ?? null;
+  const cookieNames = defaults.cookieNames ?? null;
+  if (maxCookies === null && (cookieNames === null || cookieNames.length === 0)) return base;
+  return async (target, spec) => {
+    const gathered = await base(target, spec);
+    let entries = gathered.entries;
+    if (cookieNames !== null && cookieNames.length > 0) {
+      entries = entries.filter((e) => cookieNames.includes(e.name));
+    }
+    if (maxCookies !== null && entries.length > maxCookies) {
+      throw new CookieCapError(maxCookies, entries.length);
+    }
+    return { entries };
+  };
+}
+
 export interface McpContext {
   metrics?: import("./metrics.ts").Metrics;
   policy: Policy;
   audit: AuditLog;
-  gather: Parameters<typeof executeProxiedRequest>[1];
+  gather: CookieGatherer;
 }
 
 export function dispatchTool(
@@ -115,9 +152,10 @@ export function dispatchTool(
     case "cookies_proxy_request": {
       const spec = args as unknown as ProxyRequestSpec;
       if (typeof spec.url !== "string" || spec.url === "") return Promise.reject(new Error("missing url"));
+      if (policy.adminCanProxy === false) return Promise.reject(new Error(adminProxyDeniedMessage));
       const verdict = evaluate(policy, ADMIN, true, new URL(spec.url).hostname);
       if (verdict.verdict === "deny") return Promise.reject(new Error(`policy denied: ${verdict.reason}`));
-      return executeProxiedRequest(spec, ctx.gather).then((result) => {
+      return executeProxiedRequest(spec, withMcpCookieControls(ctx.gather, policy)).then((result) => {
         auditRequest(audit, {
           tokenFp: fp, tokenName: "mcp", url: spec.url, method: spec.method ?? "GET",
           status: result.status, cookieCount: result.cookiesInjected.reduce((n, s) => n + s.count, 0),
@@ -145,10 +183,11 @@ export function dispatchTool(
         indicators: Array.isArray(args.indicators) ? args.indicators.map(String) : undefined,
         notIndicators: Array.isArray(args.notIndicators) ? args.notIndicators.map(String) : undefined,
       };
+      if (policy.adminCanProxy === false) return Promise.reject(new Error(adminProxyDeniedMessage));
       return executeProxiedRequest({
         url, browser: typeof args.browser === "string" ? args.browser : "all",
         followRedirects: args.followRedirects === true, redactResponse: true,
-      }, ctx.gather, null, { redactAll: true }).then((response) => {
+      }, withMcpCookieControls(ctx.gather, policy), null, { redactAll: true }).then((response) => {
         const result = evaluateCheck(response, rules);
         auditRequest(audit, {
           tokenFp: fp, tokenName: "mcp", url, method: "CHECK",
