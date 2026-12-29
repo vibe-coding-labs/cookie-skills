@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { writeFileSync } from "node:fs";
-import { startServer, DEFAULT_TOKEN_FILE } from "../src/server.ts";
+import { startServer, defaultTokenFile } from "../src/server.ts";
 import { AuditLog } from "../src/audit.ts";
 import type { CookieEntry } from "../src/types.ts";
 
@@ -138,8 +138,13 @@ test("server: auth, cookie-scoped proxy and count endpoints", async () => {
   }
 });
 
-test("default token file path is stable", () => {
-  assert.ok(DEFAULT_TOKEN_FILE.includes(".read-cookies"));
+test("default token file path is resolved at call time, not frozen at import", () => {
+  // Regression: the path used to be a module-load constant and READ_COOKIES_HOME
+  // (set by the test harness / CI after import) could not reach it.
+  delete process.env.READ_COOKIES_HOME;
+  assert.ok(defaultTokenFile().includes(".read-cookies"));
+  process.env.READ_COOKIES_HOME = "/tmp/rc-home-probe";
+  assert.equal(defaultTokenFile(), "/tmp/rc-home-probe/token");
 });
 
 test("server: scoped tokens, domain policy, audit and check endpoint", async () => {

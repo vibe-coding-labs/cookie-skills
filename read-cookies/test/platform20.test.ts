@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { startServer, DEFAULT_TOKEN_FILE } from "../src/server.ts";
+import { startServer } from "../src/server.ts";
 import { dispatchTool, type McpContext } from "../src/mcp.ts";
 import { AuditLog } from "../src/audit.ts";
 import { normalizePolicy, savePolicy, type Policy } from "../src/policy.ts";

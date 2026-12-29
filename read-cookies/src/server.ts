@@ -65,7 +65,14 @@ function withCookieControls(base: CookieGatherer, policy: Policy, entry: TokenEn
 }
 
 export const DEFAULT_PORT = 7666;
-export const DEFAULT_TOKEN_FILE = workspaceLayout().token;
+/**
+ * Default bearer-token path. A function, not a load-time constant: the
+ * workspace rules in src/workspace.ts require every path to resolve at call
+ * time so READ_COOKIES_HOME (tests, multi-instance setups) still wins.
+ */
+export function defaultTokenFile(): string {
+  return workspaceLayout().token;
+}
 const MAX_BODY_BYTES = 10 << 20;
 
 export interface ServerOptions {
@@ -192,7 +199,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     throw new Error(`refusing to bind non-loopback address "${host}" — the cookie daemon is local-only by design (allowed: 127.0.0.1, localhost, ::1)`);
   }
   const requestedPort = options.port ?? DEFAULT_PORT;
-  const tokenFile = options.tokenFile ?? DEFAULT_TOKEN_FILE;
+  const tokenFile = options.tokenFile ?? defaultTokenFile();
   const token = options.token ?? loadOrCreateToken(tokenFile, options.rotateToken ?? false);
   const gather = options.gather ?? browserCookieGatherer;
   let policy = loadPolicy(options.policyFile);

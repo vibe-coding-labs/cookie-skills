@@ -3,7 +3,7 @@
 //
 // Copy this file into your project (package main) or import it as a module.
 //
-//   go run readcookies.go --url https://api.github.com/user
+//	go run readcookies.go --url https://api.github.com/user
 package main
 
 import (
@@ -30,25 +30,29 @@ type Client struct {
 }
 
 // NewClient reads the bearer token from the default token file.
+//
+// READ_COOKIES_TOKEN wins outright, before the file is touched: an agent that
+// was handed a token in its environment must not fail just because this Mac
+// has no ~/.read-cookies/token (CI containers, secondary instances).
 func NewClient() (*Client, error) {
-	path := defaultTokenFile
-	if v := os.Getenv("READ_COOKIES_TOKEN_FILE"); v != "" {
-		path = v
-	}
-	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
+	token := strings.TrimSpace(os.Getenv("READ_COOKIES_TOKEN"))
+	if token == "" {
+		path := defaultTokenFile
+		if v := os.Getenv("READ_COOKIES_TOKEN_FILE"); v != "" {
+			path = v
 		}
-		path = filepath.Join(home, path[2:])
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read token file: %w (start the daemon with `node src/cli.ts serve`)", err)
-	}
-	token := strings.TrimSpace(string(raw))
-	if v := os.Getenv("READ_COOKIES_TOKEN"); v != "" {
-		token = v
+		if strings.HasPrefix(path, "~/") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, err
+			}
+			path = filepath.Join(home, path[2:])
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read token file: %w (start the daemon with `node src/cli.ts serve`)", err)
+		}
+		token = strings.TrimSpace(string(raw))
 	}
 	baseURL := defaultBaseURL
 	if v := os.Getenv("READ_COOKIES_BASE_URL"); v != "" {

@@ -17,7 +17,7 @@ import { countChromiumCookies, extractChromiumCookies, countChromiumCookiesMatch
 import { firefoxProfileDbPaths, countFirefoxCookies, extractFirefoxCookies } from "./firefox.ts";
 import { safariCookiePath, countSafariCookies, extractSafariCookies } from "./safari.ts";
 import { executeProxiedRequest, browserCookieGatherer, type ProxyRequestSpec, type ProxyResponse } from "./httpproxy.ts";
-import { startServer, countCookies, DEFAULT_PORT, DEFAULT_TOKEN_FILE } from "./server.ts";
+import { startServer, countCookies, DEFAULT_PORT, defaultTokenFile } from "./server.ts";
 import { loadPolicy, savePolicy, createScopedToken, rotateScopedToken, removeScopedToken, validatePolicy, parseDuration, matchPathPattern, tokenFingerprint } from "./policy.ts";
 import { toCsv } from "./csv.ts";
 import { buildReport, renderMarkdown, renderHtml } from "./report.ts";
@@ -74,6 +74,8 @@ interface CliArgs {
   retries: number;
   port: number;
   tokenFile: string;
+  /** --token-file given on the command line (vs. the built-in default) */
+  tokenFileExplicit: boolean;
   rotateToken: boolean;
   expectStatus: number | null;
   indicators: string[];
@@ -198,7 +200,7 @@ Options (send):
 
 Options (serve):
   --port <n>             listen port (default: ${DEFAULT_PORT})
-  --token-file <path>    bearer token file (default: ${DEFAULT_TOKEN_FILE})
+  --token-file <path>    bearer token file (default: ${defaultTokenFile()})
   --rotate-token         generate a fresh token on start
   --store <name>         (serve: repeatable) merge a named portable store into
                          the injection pool alongside the default store
@@ -385,8 +387,9 @@ function parseArgs(argv: string[]): CliArgs {
   scrub: true,
   retries: 0,
   port: DEFAULT_PORT,
-    tokenFile: DEFAULT_TOKEN_FILE,
-    rotateToken: false,
+  tokenFile: defaultTokenFile(),
+  tokenFileExplicit: false,
+  rotateToken: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -690,6 +693,7 @@ function parseArgs(argv: string[]): CliArgs {
       }
       case "--token-file":
         args.tokenFile = next();
+        args.tokenFileExplicit = true;
         break;
       case "--rotate-token":
         args.rotateToken = true;
@@ -1058,7 +1062,7 @@ async function localCredentialInjector(auth: NonNullable<ProxyRequestSpec["auth"
 function gateFor(args: CliArgs, target: { url: string; authOrigin?: string | null }) {
   try {
     return gateLocalRequest(target, browserCookieGatherer, {
-      tokenFile: args.tokenFile === DEFAULT_TOKEN_FILE ? process.env.READ_COOKIES_TOKEN_FILE : args.tokenFile,
+      tokenFile: args.tokenFileExplicit ? args.tokenFile : process.env.READ_COOKIES_TOKEN_FILE,
     });
   } catch (err) {
     if (err instanceof LocalGateDenied) throw new UsageError(err.message);

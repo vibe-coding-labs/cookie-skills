@@ -4,3 +4,6 @@ package-lock.json
 
 # 本地 agent 工作区（目标报告、会话审计、review 产物）——不入库
 .vibe-anchor/
+
+# Python bytecode from SDK conformance runs
+__pycache__/
