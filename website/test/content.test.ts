@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   COMPLIANCE,
   FAQ,
+  FEATURE_FACTS,
   HERO,
   LIMITS,
   PROBLEMS,
@@ -32,6 +33,31 @@ const atMost = (n: number, text: string, where: string) =>
 
 test("首屏正文不超过 2 句", () => {
   atMost(2, HERO.lede, "HERO.lede");
+});
+
+test("首屏主张点名「大模型的上下文里没有 Cookie 明文」，且不超过 2 句", () => {
+  atMost(2, HERO.claim, "HERO.claim");
+  assert.match(
+    HERO.claim,
+    /大模型.{0,8}上下文.{0,8}(没有|不含|不带).{0,4}Cookie\s*明文/,
+    `HERO.claim 必须点名「大模型的上下文里没有 Cookie 明文」，实际：${HERO.claim}`,
+  );
+});
+
+test("首屏三条特色事实：带 docs/security.md 章节与 test/ 测试文件", () => {
+  assert.equal(FEATURE_FACTS.length, 3, "首屏特色事实应为 3 条");
+  for (const f of FEATURE_FACTS) {
+    atMost(1, f.detail, `FEATURE_FACTS[${f.title}].detail`);
+    assert.match(
+      f.source,
+      /^docs\/security\.md §\d+[a-z]?(、§\d+[a-z]?)*$/,
+      `FEATURE_FACTS[${f.title}].source 应形如「docs/security.md §N」，实际：${f.source}`,
+    );
+    assert.match(f.tests, /test\//, `FEATURE_FACTS[${f.title}].tests 应列出测试文件`);
+  }
+  // the three facts cite distinct sections — three different mechanisms
+  const sections = FEATURE_FACTS.flatMap((f) => f.source.match(/§\d+/g) ?? []);
+  assert.equal(new Set(sections).size, 3, "三条事实应分别对应 docs/security.md 的不同章节");
 });
 
 test("每个 section 正文不超过 2 句", () => {

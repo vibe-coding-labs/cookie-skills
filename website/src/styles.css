@@ -377,6 +377,68 @@ a:hover {
   line-height: 1.6;
 }
 
+/* the differentiator, stated first: the model's context has no cookie
+   plaintext. Same body size as the lede but in the text colour, because it is
+   the page's main claim rather than supporting copy. */
+.hero-claim {
+  max-width: 60ch;
+  margin: 0 0 16px;
+  color: var(--text);
+  font-size: 17px;
+  line-height: 1.6;
+}
+
+/* three checkable facts, in a 3-up row under the claim; each carries its
+   docs/security.md section and test file so the claim can be verified */
+.hero-facts {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  max-width: 100%;
+  margin: 0 0 32px;
+  padding: 0;
+  list-style: none;
+}
+
+.hero-fact {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.hero-fact-title {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.hero-fact-detail {
+  display: block;
+  margin-bottom: 12px;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.hero-fact-source {
+  display: block;
+  color: var(--accent-dim);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 860px) {
+  .hero-facts {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+}
+
 /* section shell */
 .section {
   padding: 80px 0;

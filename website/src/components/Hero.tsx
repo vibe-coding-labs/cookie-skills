@@ -1,7 +1,7 @@
 import { CodeOutlined, GithubOutlined } from "@ant-design/icons";
 import { Button, Space, Tag } from "antd";
 import { REPO_URL } from "../lib/githubStars";
-import { HERO } from "../content/site";
+import { FEATURE_FACTS, HERO } from "../content/site";
 import { VARS } from "../theme";
 
 const TAG_STYLE = { margin: 0, background: "transparent", borderColor: VARS.border, color: VARS.textMuted };
@@ -24,7 +24,22 @@ export function Hero() {
           <span style={{ color: VARS.accent }}>{HERO.titleAccent}</span>
         </h1>
 
+        <p className="hero-claim">{HERO.claim}</p>
         <p className="hero-lede">{HERO.lede}</p>
+
+        {/* three checkable facts, right under the claim: each names the
+            docs/security.md section and the test files that prove it */}
+        <ul className="hero-facts">
+          {FEATURE_FACTS.map((f) => (
+            <li key={f.title} className="hero-fact">
+              <span className="hero-fact-title">{f.title}</span>
+              <span className="hero-fact-detail">{f.detail}</span>
+              <span className="hero-fact-source">
+                {f.source} · {f.tests}
+              </span>
+            </li>
+          ))}
+        </ul>
 
         <Space size={12} wrap>
           <Button type="primary" size="large" href="#compliance" icon={<CodeOutlined />}>

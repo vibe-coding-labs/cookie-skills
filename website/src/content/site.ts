@@ -26,6 +26,12 @@ export const HERO = {
   titleAccent: "却永远看不到它。",
   /** first-screen body copy: at most two sentences */
   lede: "read-cookies 在本机把一个已登录的会话交给 AI。Cookie 值在工具进程里解密、注入，从不进入模型上下文。",
+  /**
+   * The first screen has to name the thing that makes this product different:
+   * the model's context carries no cookie plaintext. Rendered under the title,
+   * before the lede — two sentences.
+   */
+  claim: "大模型的上下文里没有 Cookie 明文。请求带着 Cookie 出去，值只在工具进程里解密、注入、再脱敏。",
 };
 
 export interface SectionCopy {
@@ -289,6 +295,39 @@ cookies_check        { "url": "https://api.example.com/login" }
 cookies_count        { "domain": "example.com" }
 
 # lockdown 时 adminCanProxy=false 会拦住写入类工具`,
+  },
+];
+
+/** The three points that make the "no plaintext in the model" claim checkable.
+ * Every entry names a docs/security.md section and the test files that prove
+ * it — same rule as COMPLIANCE, so the hero's claim is not marketing copy. */
+export interface FeatureFact {
+  title: string;
+  detail: string;
+  /** docs/security.md section this fact comes from */
+  source: string;
+  /** test files that prove it */
+  tests: string;
+}
+
+export const FEATURE_FACTS: FeatureFact[] = [
+  {
+    title: "响应里回显的 Cookie 会被消掉",
+    detail: "注入过的每个值都在进程内登记；回到 AI 前，正文、Base64、响应头、重定向地址逐字扫描替换。",
+    source: "docs/security.md §2",
+    tests: "test/redact.test.ts",
+  },
+  {
+    title: "没有任何端点返回凭据",
+    detail: "/v1/request、/v1/check、/v1/cookies/count 与 keys 接口只给状态、计数和脱敏响应。",
+    source: "docs/security.md §3",
+    tests: "test/platform15.test.ts",
+  },
+  {
+    title: "明文导出必须由人确认",
+    detail: "cookies 默认打码；--reveal 只在真实终端输入 yes 才打印，管道与 agent shell 直接拒绝。",
+    source: "docs/security.md §4",
+    tests: "test/platform17.test.ts、test/platform18.test.ts",
   },
 ];
 
