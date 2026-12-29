@@ -54,17 +54,20 @@
 
 | job | 平台 | 结论 |
 | --- | --- | --- |
-| `test-linux`（typecheck + 266 用例 + SDK lint + docs 新鲜度 + SDK conformance） | ubuntu-24.04 / Node 24.x | success（run `52444187744`；perl 探针修复后 conformance 转绿） |
-| `node-floor`（同一套 typecheck + 测试跑在最低版本） | ubuntu-24.04 / Node 22.18.0 | success |
-| `verify-linux`（真实 daemon 下的 SDK 实测） | ubuntu-24.04 | 见下 |
-| `verify-macos` | macos-14 | **dispatch-only**，不随 push 触发 |
+| `test-linux`（typecheck + 266 用例 + SDK lint + docs 新鲜度 + SDK conformance） | ubuntu-24.04 / Node 24.x | success |
+| `node-floor`（typecheck + 同一套测试跑在最低版本） | ubuntu-24.04 / Node 22.18.0 | success |
+| `verify-linux`（真实 daemon 下的 SDK 实测） | ubuntu-24.04 / Node 22.18.0 | success，`verify: 12 passed, 0 failed` |
+| `verify-macos` | macos-14 | **dispatch-only**，push 时不触发 |
+
+最新一次全绿：run [`52446589734`](https://github.com/vibe-coding-labs/cookie-skills/actions/runs/52446589734)（`7903791`），
+`test-linux` / `node-floor` / `verify-linux` 三个 job success，`verify-macos` 按 `if: workflow_dispatch` 跳过，secret scan 同 commit success。
 
 2026-12-29 这次调整把 `gates` / `verify` 两个常驻 macOS job 收成「Linux 跑全部不需要 macOS 的活 + macOS 改成手动
 dispatch」：免费 org 的 2,000 分钟/月额度（macOS 按 10× 计费）在 12 月被此前的矩阵耗尽后，GitHub 会把每次运行的
 macOS job 在 `started_at == completed_at` 的同一秒直接 cancelled，起不来的 job 仍然把整次 run 标红——常驻它只是
 每次推一个红色，不提供任何信息。macOS 才有的钥匙串 / Safari 容器 / binarycookies 路径因此改为额度恢复后手动跑。
 
-本地把 `verify` 跑到底暴露并修好了三个 harness 自身的缺陷（都只在 CI 的裸环境里才现形）：
+本地把 `verify` 跑到底（并让 `verify-linux` 在 CI 里真正去跑）暴露并修好了四个从未被任何环境覆盖的缺陷：
 
 1. `sdk/verify.mjs` 里 `ksh` / `zsh` 用 `--version` 探针，`ksh -c 'exit 0'` 在 bash 下是 127 → `hasKsh()` 返回
    `false` 却被当成「工具链在」，`spawn ksh` 抛未捕获的 `ENOENT` 直接把 harness 打崩；改为 `command -v` 探存在性、
@@ -73,9 +76,12 @@ macOS job 在 `started_at == completed_at` 的同一秒直接 cancelled，起不
    「找不到符号」——`java (build+run)` 此前从未真正跑通过。
 3. `c` build+run 用例没把 `READ_COOKIES_TOKEN` 传给命令行，C 客户端于是去找 `~/.read-cookies/token`，在 hermetic
    CI home 下必然 401。
+4. `sdk/swift/ReadCookiesClient.swift` 只 `import Foundation`：Linux 的 swift-corelibs-foundation 把
+   `URLRequest` / `URLSession` 拆到 `FoundationNetworking`，编译报 `cannot find 'URLRequest' in scope`；用
+   `#if canImport(FoundationNetworking)` 补上，macOS 不受影响（该模块在 Darwin 上不存在）。
 
-修完 `READ_COOKIES_HOME=/tmp/rc-verify-home npm run verify:sdk`：**12 passed / 0 failed / 3 skipped**
-（`zsh`、`ksh`、`swift` —— 本机确实没装，按 skip 而非失败计）。
+本机 `READ_COOKIES_HOME=/tmp/rc-verify-home npm run verify:sdk`：**12 passed / 0 failed / 3 skipped**
+（`zsh`、`ksh`、`swift` 本机未装）；CI 的 `verify-linux`（装了 swift）同样 **12 passed / 0 failed**。
 
 ## 复核方法
 
