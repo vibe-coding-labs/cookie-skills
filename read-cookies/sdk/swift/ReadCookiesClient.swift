@@ -4,6 +4,11 @@
 //   let c = ReadCookiesClient()
 //   let result = try await c.request(["url": "https://api.github.com/user"])
 import Foundation
+// On Linux, URLRequest / URLSession live in FoundationNetworking; on macOS
+// they come with Foundation itself, where that module does not exist.
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 struct ReadCookiesClient {
     var baseURL: String { ProcessInfo.processInfo.environment["READ_COOKIES_BASE_URL"] ?? "http://127.0.0.1:7666" }
