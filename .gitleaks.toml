@@ -1,0 +1,23 @@
+# gitleaks 配置：仓库公开后，任何一次意外提交的真实凭据都必须在 CI 里被抓住。
+#
+# 只有两条**行级**豁免，且都锚定到具体文件（不是整文件豁免、不是关掉规则）：
+#   - read-cookies/test/platform2.test.ts 的 jwt.io 官方示例 Token
+#   - read-cookies/test/platform19.test.ts 里合成的假 Cookie 值
+# 重新扫描整个历史：
+#   gitleaks detect --source . --log-opts="--all" --config .gitleaks.toml
+title = "cookie-skills secret scanning"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "测试夹具：jwt.io 官方示例 JWT（任何人可公开获取）"
+paths = ['''read-cookies/test/platform2.test.ts''']
+regexTarget = "line"
+regexes = ['''eyJhbGciOiJIUzI1NiJ9''', '''dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk''']
+
+[[allowlists]]
+description = "测试夹具：合成的假 Cookie 值（故意以 s3cr3t- 开头，标注为假）"
+paths = ['''read-cookies/test/platform19.test.ts''']
+regexTarget = "line"
+regexes = ['''s3cr3t-McpGate''']

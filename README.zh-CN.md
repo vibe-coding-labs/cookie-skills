@@ -54,6 +54,7 @@ node src/cli.ts send --url https://api.github.com/user
 - [文档导航](#文档导航)
 - [实现原理](#实现原理)
 - [开发](#开发)
+- [凭据扫描](#凭据扫描)
 - [License](#license)
 
 ## 官网
@@ -169,6 +170,10 @@ npm test           # node --test
 npm run lint:sdk   # 校验 100 语言 SDK 清点/标记一致性
 npm run verify:sdk # 对装有工具链的语言做真实 daemon 实测
 ```
+
+## 凭据扫描
+
+每次 push 与 pull request 都会跑 [`.github/workflows/secret-scan.yml`](.github/workflows/secret-scan.yml)：用 [gitleaks](https://github.com/gitleaks/gitleaks) 8.28.0 配合仓库内的 [`.gitleaks.toml`](.gitleaks.toml) 扫**完整 git 历史**。配置保留全部默认规则，只按「文件 **且** 字面量」双重锚定放行两处测试夹具（`test/platform2.test.ts` 的 jwt.io 示例 token、`test/platform19.test.ts` 的合成 `s3cr3t-` 假值）——真实凭据出现在任何其它位置依然会让 CI 失败。公开前对全部 36 个提交的审计结论见 [`docs/audits/2026-12-29-public-repo-secret-audit.md`](docs/audits/2026-12-29-public-repo-secret-audit.md)。
 
 ## License
 

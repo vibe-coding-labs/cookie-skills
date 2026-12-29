@@ -54,6 +54,7 @@ node src/cli.ts send --url https://api.github.com/user
 - [Documentation](#documentation)
 - [How it works](#how-it-works)
 - [Development](#development)
+- [Security scanning](#security-scanning)
 - [License](#license)
 
 ## Website
@@ -171,6 +172,10 @@ npm test           # node --test
 npm run lint:sdk   # validate 100-language SDK inventory/marking consistency
 npm run verify:sdk # live-verify SDKs against a real daemon where a toolchain exists
 ```
+
+## Security scanning
+
+Every push and pull request runs [`.github/workflows/secret-scan.yml`](.github/workflows/secret-scan.yml): [gitleaks](https://github.com/gitleaks/gitleaks) 8.28.0 over the **full git history** with the repository's [`.gitleaks.toml`](.gitleaks.toml). The config keeps every default rule and only allow-lists two test fixtures by file **and** literal (the jwt.io sample token in `test/platform2.test.ts`, a synthetic `s3cr3t-` cookie value in `test/platform19.test.ts`) — a real credential anywhere else still fails the build. The pre-publication audit of all 36 commits is recorded in [`docs/audits/2026-12-29-public-repo-secret-audit.md`](docs/audits/2026-12-29-public-repo-secret-audit.md).
 
 ## License
 
