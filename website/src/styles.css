@@ -123,6 +123,196 @@ a:hover {
   padding: 0 24px;
 }
 
+/* ---- navigation bar ------------------------------------------------------
+   Sticky, not fixed: the bar keeps its 56px of layout space so the hero below
+   never needs a manual offset. The right cluster runs to the viewport edge —
+   the GitHub badge is a corner control, so .nav-inner is wider than the copy
+   column and the badge's last 8px of padding meets the edge. */
+.nav {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  height: 56px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.nav-inner {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  height: 100%;
+}
+
+.nav-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding-left: 24px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.nav-brand:hover {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.nav-mark {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.nav-links {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 0 auto;
+  padding: 0;
+  list-style: none;
+}
+
+/* the links use the slot between the brand and the right cluster; a link is a
+   text control, so 44px min height keeps it comfortable, 12px padding keeps
+   five of them inside the bar at 1024px */
+.nav-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 14px;
+  white-space: nowrap;
+  transition: color 150ms ease-out;
+}
+
+.nav-links a:hover,
+.nav-links a:focus-visible {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.nav-links a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.nav-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding-right: 8px;
+}
+
+/* the compact badge: same link, icon + star count only, no pill chrome.
+   It lives in a 56px bar, so the min-width the pill uses would overflow a
+   phone; here the slot can be narrower. */
+.repo-badge.compact {
+  align-self: center; /* measured: without this the item sits at the row top, cy 21 vs nav cy 28 */
+  min-height: 44px;
+  gap: 6px;
+  margin-bottom: 0;
+  padding: 6px 8px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 13px;
+}
+
+.repo-badge.compact .repo-badge-count {
+  min-width: 2ch;
+}
+
+.repo-badge.compact .repo-badge-name {
+  max-width: 20ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repo-badge.compact:hover,
+.repo-badge.compact:focus-visible {
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.repo-badge.compact .anticon {
+  font-size: 16px;
+}
+
+.repo-badge.compact .repo-badge-stars {
+  padding-left: 8px;
+}
+
+/* hidden at desktop; the links are always visible there */
+.nav-toggle {
+  display: none;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+}
+
+@media (max-width: 900px) {
+  .nav-inner {
+    gap: 8px;
+  }
+
+  /* the bar grows to hold the open menu, so the hero is pushed down rather
+     than covered */
+  .nav {
+    height: auto;
+  }
+
+  .nav-inner {
+    height: 56px;
+  }
+
+  /* a phone corner has ~56px for the badge: mark + number, the repo name is
+     already in the page title and the footer */
+  .repo-badge.compact .repo-badge-name {
+    display: none;
+  }
+
+  .nav-toggle {
+    display: inline-flex;
+  }
+
+  .nav-brand {
+    padding-left: 16px;
+    font-size: 14px;
+  }
+
+  .nav-brand .nav-mark {
+    display: none;
+  }
+
+  /* in-flow, not an overlay: the open panel is laid out under the 56px row, so
+     it pushes the hero down instead of covering its heading */
+  .nav-links {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    margin: 0;
+    padding: 8px 8px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .nav-links:not(.open) {
+    display: none;
+  }
+
+  .nav-links a {
+    padding: 0 16px;
+  }
+}
+
+
 @media (max-width: 480px) {
   .container {
     padding: 0 16px;
@@ -191,9 +381,9 @@ a:hover {
 .section {
   padding: 80px 0;
   border-top: 1px solid var(--border);
-  /* anchor jumps land on the section's top padding, not under it, so the
-     heading stays fully visible after clicking "看合规是怎么做到的" */
-  scroll-margin-top: 16px;
+  /* 56px sticky nav + 16px breathing room: an anchor jump lands with the
+     heading fully visible, never under the bar */
+  scroll-margin-top: 72px;
 }
 
 .section:first-of-type {

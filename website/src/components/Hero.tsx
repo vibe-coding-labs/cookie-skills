@@ -1,6 +1,5 @@
 import { CodeOutlined, GithubOutlined } from "@ant-design/icons";
 import { Button, Space, Tag } from "antd";
-import { RepoBadge } from "./RepoBadge";
 import { REPO_URL } from "../lib/githubStars";
 import { HERO } from "../content/site";
 import { VARS } from "../theme";
@@ -9,12 +8,10 @@ const TAG_STYLE = { margin: 0, background: "transparent", borderColor: VARS.bord
 
 export function Hero() {
   return (
-    <header className="hero">
+    <header className="hero" id="top">
       {/* a faint grid, drawn locally — no images, no external assets */}
       <div aria-hidden className="hero-grid" />
       <div className="container" style={{ position: "relative" }}>
-        <RepoBadge />
-
         <Space size={8} wrap style={{ marginBottom: 24 }}>
           <Tag style={TAG_STYLE}>CLI / daemon / MCP</Tag>
           <Tag style={TAG_STYLE}>Apache-2.0</Tag>

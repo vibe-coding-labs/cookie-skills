@@ -96,7 +96,24 @@ test("触控目标：segmented 的标签至少 32px 高（加上外层 4px 内�
 test("锚点跳转不让标题被截在视口顶上", () => {
   // .section is declared more than once (.section plus the @media variants);
   // the base rule must carry the margin so anchor jumps never hide a heading.
+  // With the 56px sticky nav the margin has to clear the bar, not just 16px.
   const blocks = [...css.matchAll(/\.section\s*\{([^}]+)\}/g)].map((m) => m[1]);
   assert.ok(blocks.length > 0, "缺少 .section 规则");
-  assert.ok(blocks.some((b) => /scroll-margin-top:\s*\d+px/.test(b)), "每个 section 带 id，被 #compliance 等锚点命中时需要 scroll-margin-top");
+  const margins = blocks.map((b) => b.match(/scroll-margin-top:\s*(\d+)px/)).filter(Boolean).map((m) => Number(m![1]));
+  assert.ok(margins.length > 0, "每个 section 带 id，被 #compliance 等锚点命中时需要 scroll-margin-top");
+  assert.ok(Math.min(...margins) >= 72, `scroll-margin-top ${Math.min(...margins)}px 小于 72px（56px 导航 + 16px 余量）`);
+});
+
+test("导航栏是 sticky 且有自己的高度，徽标贴右端", () => {
+  const nav = css.match(/\.nav\s*\{([^}]+)\}/);
+  assert.ok(nav, "缺少 .nav 规则");
+  assert.match(nav![1], /position:\s*(sticky|fixed)/, "导航栏需要 sticky/fixed");
+  assert.match(nav![1], /height:\s*56px/, "导航栏高度应为 56px（与 scroll-margin-top 对应）");
+  assert.match(css, /\.nav-right\s*\{[^}]*padding-right:\s*8px/, "右侧控件组需要 8px 右内边距，让徽标贴屏幕角落");
+  assert.match(css, /\.repo-badge\.compact/, "缺少导航内紧凑徽标的样式");
+  assert.match(css, /@media\s*\(max-width:\s*900px\)[\s\S]*\.nav-toggle\s*\{[^}]*display:\s*inline-flex/, "≤900px 需要显示菜单按钮（900px 以下五个链接挤不进一条 bar）");
+  // Playwright found the badge sitting at the row top (cy 21 vs nav cy 28) until
+  // align-self: center + a 44px min-height; the guard keeps it vertically centred.
+  assert.match(css, /\.repo-badge\.compact\s*\{[^}]*align-self:\s*center/, "紧凑徽标要垂直居中于导航栏");
+  assert.match(css, /\.repo-badge\.compact\s*\{[^}]*min-height:\s*44px/, "紧凑徽标 30px 高需要 44px 触控/居中高度");
 });

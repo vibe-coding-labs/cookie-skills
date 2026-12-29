@@ -19,7 +19,7 @@ const NUMBER_FORMAT = new Intl.NumberFormat("en-US");
  * hour and keeps the last known one when GitHub is unreachable. The count slot
  * keeps a fixed min-width so a late number never shifts the layout.
  */
-export function RepoBadge({ align = "start" }: { align?: "start" | "end" }) {
+export function RepoBadge({ align = "start", compact = false }: { align?: "start" | "end"; compact?: boolean }) {
   const [result, setResult] = useState<StarsResult | null>(null);
   const alive = useRef(true);
 
@@ -44,7 +44,7 @@ export function RepoBadge({ align = "start" }: { align?: "start" | "end" }) {
 
   return (
     <a
-      className="repo-badge"
+      className={compact ? "repo-badge compact" : "repo-badge"}
       href={REPO_URL}
       target="_blank"
       rel="noopener noreferrer"

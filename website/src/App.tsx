@@ -3,6 +3,7 @@ import { ConfigProvider, type ThemeConfig } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import { antdTheme, PALETTES, preferredScheme, type ColorScheme } from "./theme";
 import { ThemeContext } from "./components/ThemeContext";
+import { Nav } from "./components/Nav";
 import { Hero } from "./components/Hero";
 import { What } from "./components/What";
 import { Problems } from "./components/Problems";
@@ -54,6 +55,7 @@ export function App() {
   return (
     <ThemeContext.Provider value={value}>
       <ConfigProvider theme={theme} locale={zhCN}>
+        <Nav />
         <Hero />
         <main>
           <What />
