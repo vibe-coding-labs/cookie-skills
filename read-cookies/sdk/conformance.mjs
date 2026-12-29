@@ -34,7 +34,9 @@ const TOOLCHAIN_PROBES = {
   node: "node --version",
   ruby: "ruby -v",
   php: "php -v",
-  perl: "perl -v",
+  // the driver needs LWP::UserAgent, not just the interpreter — distros ship perl
+  // without it (ubuntu runner image does), and that must count as "no toolchain".
+  perl: "perl -MLWP::UserAgent -e 0",
   bash: "bash -c 'exit 0'",
   tcl: "sh -c \"echo 'exit 0' | tclsh\"",
   go: "go version",
