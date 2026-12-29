@@ -1,17 +1,18 @@
 /**
  * All the copy on the site, in one place.
  *
- * Every claim about enforcement maps to a numbered invariant in
- * read-cookies/docs/security.md — the `source` field names the section so
- * a reader can check the document (and its tests) directly instead of taking
- * marketing copy on faith.
+ * Two rules govern this file:
+ *
+ * 1. Every claim about enforcement maps to a numbered invariant in
+ *    read-cookies/docs/security.md — the `source` field names the section so a
+ *    reader can check the document (and its tests) instead of taking marketing
+ *    copy on faith.
+ * 2. Short beats complete. Each section states its point in one or two
+ *    sentences; how something is enforced lives behind a per-card toggle
+ *    rather than in the first screen. test/content.test.ts holds both rules.
  */
 
-/**
- * Public URL of this site. Source of truth for the deploy: T4 wires GitHub
- * Pages to this repo (site lives under /cookie-skills/ on the org's Pages
- * domain); keep server-url.txt in the repo root in sync with this value.
- */
+/** Public URL of this site; keep server-url.txt in the repo root in sync. */
 export const WEBSITE_URL = "https://vibe-coding-labs.github.io/cookie-skills/";
 
 /** Canonical published URL, shown in the footer so the page states where it lives. */
@@ -20,6 +21,48 @@ export const WEBSITE_LABEL = "vibe-coding-labs.github.io/cookie-skills";
 /** Where the site itself lives in the repo (GitHub pages deploys from here). */
 export const WEBSITE_SOURCE = "https://github.com/vibe-coding-labs/cookie-skills/tree/main/website";
 
+export const HERO = {
+  title: "让 AI 用上你的 Cookie",
+  titleAccent: "却永远看不到它。",
+  /** first-screen body copy: at most two sentences */
+  lede: "read-cookies 在本机把一个已登录的会话交给 AI。Cookie 值在工具进程里解密、注入，从不进入模型上下文。",
+};
+
+export interface SectionCopy {
+  eyebrow: string;
+  title: string;
+  /** section body copy: at most two sentences */
+  intro: string;
+}
+
+export const SECTIONS = {
+  what: {
+    eyebrow: "它是什么",
+    title: "一个本机进程，隔开 AI 和你的登录态",
+    intro: "AI 要的是「已登录的会话」，不是「你的 Cookie」。read-cookies 把两件事拆开：会话留在本机，模型只看到数据。",
+  },
+  problems: {
+    eyebrow: "为什么需要",
+    title: "它要修的是「整段凭据外借」",
+    intro: "今天的 AI 会调接口、读页面、替你操作后台。为了让它「登录」，我们习惯把凭据交得很彻底。",
+  },
+  compliance: {
+    eyebrow: "如何保证",
+    title: "七个不变式，每条都能核对",
+    intro: "每条对应 docs/security.md 的一节，并由仓库里的测试证明。",
+  },
+  start: {
+    eyebrow: "开始使用",
+    title: "三个入口，同一套策略",
+    intro: "选一种接进你的 agent；示例可以直接跑。",
+  },
+  faq: {
+    eyebrow: "常见问题",
+    title: "做不到的地方，也写在这里",
+    intro: "说清上限，比空承诺有用。",
+  },
+} satisfies Record<string, SectionCopy>;
+
 export interface CompliancePoint {
   key: string;
   /** AntDesign icon component name (resolved in the component, tree-shakeable) */
@@ -27,7 +70,7 @@ export interface CompliancePoint {
   title: string;
   /** what the tool enforces, stated in one sentence */
   claim: string;
-  /** how it is enforced — the mechanism, not the promise */
+  /** how it is enforced — the mechanism, not the promise (behind a toggle) */
   mechanism: string[];
   /** docs/security.md section this point comes from */
   source: string;
@@ -37,74 +80,78 @@ export interface CompliancePoint {
 
 export interface ProblemState {
   title: string;
+  /** one sentence: the failure a person experiences */
   body: string;
-  /** the failure a person or agent actually experiences */
+  /** one sentence: why it is unrecoverable */
   symptom: string;
 }
 
 export const PROBLEMS: ProblemState[] = [
   {
     title: "把 Cookie 贴进提示词",
-    body: "为了让 AI 帮你看后台、调接口，只能把整段 Cookie 复制给它。它进了对话历史、日志、模型厂商的训练通道，也进了下一次上下文。",
-    symptom: "一次粘贴，等于把登录态交给了不可撤销的地方。",
+    body: "为了让 AI 看后台、调接口，只能把整段 Cookie 复制进对话。",
+    symptom: "一次粘贴，等于把登录态交给收不回来的地方。",
   },
   {
-    title: "让 AI 自己读浏览器数据库",
-    body: "更省事的做法是给 AI 一个能读 Chrome / Firefox 数据库的脚本。它读到的不只是登录态，而是你所有站点的全部会话。",
-    symptom: "权限一旦给出，无法按域名、按时长收回。",
+    title: "让 AI 读浏览器数据库",
+    body: "给它一个能读 Chrome / Firefox 数据库的脚本，它读到的是全部站点的全部会话。",
+    symptom: "权限给出后，没法按域名、按时长收回。",
   },
   {
-    title: "调试接口把 Cookie 原样回显",
-    body: "很多 echo / debug 接口会把收到的 Cookie 原样返回。代理层如果把响应全给模型看，Cookie 就从响应里漏回来了。",
-    symptom: "注入路径本身没问题，漏在了返回值上。",
+    title: "调试接口把 Cookie 回显",
+    body: "echo / debug 接口常把收到的 Cookie 原样返回，代理再转给模型就漏了。",
+    symptom: "注入没有错，漏在返回值上。",
   },
   {
     title: "API Key 混在 Cookie 里",
-    body: "不少后台把 Bearer token 存在 localStorage 或 Cookie。按「读 Cookie」思路做的工具，往往顺手把这些凭据也一起交了出去。",
-    symptom: "想给一个域名的会话，最后交出了全部凭据。",
+    body: "不少后台把 Bearer token 存进 Cookie 或 localStorage，按「读 Cookie」思路就一起交了。",
+    symptom: "想要一个域名的会话，交出了全部凭据。",
   },
 ];
+
+export const PROBLEMS_PUNCH =
+  "凭据一旦离开本机进程，就进入一个你无法审计、无法收回的空间。read-cookies 反过来：值不出去，只让请求出去。";
 
 export const COMPLIANCE: CompliancePoint[] = [
   {
     key: "scope",
     icon: "LineChartOutlined",
     title: "域名作用域：值只去该去的地方",
-    claim: "Cookie 只会被附加到域名后缀匹配、路径匹配、且协议允许的请求上；重定向的每一跳都重新判定。",
+    claim: "Cookie 只附加到域名、路径、协议都匹配的请求上，重定向每一跳都重新判定。",
     mechanism: [
       "RFC 6265 语义，且更严格：host-only Cookie 不会发往子域名。",
       "secure Cookie 不经过明文 http；路径不匹配就不附加。",
-      "重定向的每个 hop 重新取 Cookie、重新判定；跨域跳转时会丢弃调用方自带的 authorization 头。",
+      "每个重定向 hop 重新取 Cookie、重新判定；跨域跳转丢弃调用方的 authorization 头。",
       "这一步在 gatherer 之后执行 —— 即使 gatherer 有 bug，也无法把值送错域名。",
     ],
     source: "docs/security.md §1",
-    tests: "test/redact.test.ts、test/platform*.test.ts 中的跨域/重定向用例",
+    tests: "test/redact.test.ts、test/platform*.test.ts",
   },
   {
     key: "scrub",
     icon: "FilterOutlined",
     title: "响应脱敏：回来的路上逐字消掉",
-    claim: "每个请求注入的每个凭据值都在进程内登记；响应到达 AI 之前，正文、Base64、响应头、重定向地址都会被扫描并替换。",
+    claim: "注入过的每个值都在进程内登记；响应到达 AI 前，正文、Base64、响应头、重定向地址都会被扫描替换。",
     mechanism: [
       "文本正文（JSON / HTML / 纯文本）逐字匹配注入过的值。",
-      "Base64 正文按三种字节对齐分别扫描；命中替换为 REDACTED 的 Base64，保证字段仍可解码。",
-      "所有响应头的值、重定向链的 Location、最终上报 URL 同样扫描。",
+      "Base64 正文按三种字节对齐分别扫描，命中替换为仍可解码的 REDACTED。",
+      "所有响应头、重定向链的 Location、最终上报 URL 同样扫描。",
       "命中改写为 [REDACTED:cookie-value] / [REDACTED:credential]，计数写进审计；默认开启。",
-      "确有需要时可逐请求关闭（scrubSecrets:false / --no-scrub），但这次选择一定被审计记为 scrub=off。",
-      "组织级强制：policy scrubRequired=true 时，上述关闭请求在 daemon、CLI、MCP 三个入口一律被拒绝。",
+      "逐请求可关（scrubSecrets:false / --no-scrub），但这次选择被审计记为 scrub=off。",
+      "policy scrubRequired=true 时，上述关闭在 daemon、CLI、MCP 三个入口一律被拒。",
     ],
     source: "docs/security.md §2",
-    tests: "test/redact.test.ts（正文/头/重定向/URL、base64 对齐、短值阈值、按请求关闭）、test/platform20.test.ts（组织级强制）",
+    tests: "test/redact.test.ts、test/platform20.test.ts",
   },
   {
     key: "no-leak-endpoints",
     icon: "ApiOutlined",
-    title: "没有端点会返回凭据材料",
-    claim: "/v1/request、/v1/check、/v1/cookies/count、list、keys 都不返回 Cookie 名字或值；check 的判定不由响应内容决定。",
+    title: "没有一个端点会返回凭据材料",
+    claim: "/v1/request、/v1/check、/v1/cookies/count、list、keys 都不返回 Cookie 名字或值。",
     mechanism: [
-      "对外接口只给「状态 + 计数 + 脱敏后的响应」，没有任何路径把存储里的值序列化给调用方。",
+      "对外接口只给「状态 + 计数 + 脱敏后的响应」，没有路径把存储里的值序列化出去。",
       "keys 只列 localStorage 的键名，不列值。",
-      "check 对响应体先做脱敏，再返回三态判定 —— 登录端点回显的新 token 不会漏出去。",
+      "check 先脱敏响应体再给三态判定 —— 登录端点回显的新 token 不会漏。",
     ],
     source: "docs/security.md §3",
     tests: "test/platform15.test.ts、test/platform19.test.ts",
@@ -112,26 +159,26 @@ export const COMPLIANCE: CompliancePoint[] = [
   {
     key: "export-gate",
     icon: "LockOutlined",
-    title: "明文导出是需要人确认的动作",
-    claim: "cookies 默认把每个值打码为 redacted(len=N)；--reveal 在终端里必须由人输入 yes 才执行，非交互会话直接拒绝。",
+    title: "明文导出要人确认",
+    claim: "cookies 默认打码为 redacted(len=N)；--reveal 必须由人在终端输入 yes，非交互会话直接拒绝。",
     mechanism: [
-      "TTY 中输入 yes/y 才打印明文；管道、CI、agent shell 一律 exit 2。",
+      "TTY 里输入 yes/y 才打印明文；管道、CI、agent shell 一律 exit 2。",
       "同一道闸门也管 keys --reveal 与未加密的 export。",
-      "确认过的 --reveal 写 cookie-export 审计事件（浏览器、域名、数量、格式，不含值），并在 stderr 打明文告警。",
+      "确认过的 --reveal 写 cookie-export 审计事件（不含值），并在 stderr 打明文告警。",
     ],
     source: "docs/security.md §4、§4b",
-    tests: "test/platform17.test.ts（含真实 PTY）、test/platform18.test.ts",
+    tests: "test/platform17.test.ts、test/platform18.test.ts",
   },
   {
     key: "entry-points",
     icon: "BranchesOutlined",
     title: "三个入口，同一套策略",
-    claim: "daemon、CLI、MCP 都走同一个 evaluate() 与同一份审计，AI 不能挑一个更松的入口来绕过。",
+    claim: "daemon、CLI、MCP 走同一个 evaluate() 与同一份审计，AI 换不了更松的入口。",
     mechanism: [
-      "daemon：bearer token（admin 或 scoped），adminCanProxy → token 的 maxCookies / cookieNames，每一跳重新判定。",
+      "daemon：bearer token（admin 或 scoped），adminCanProxy 决定 token 的 maxCookies / cookieNames，每跳重新判定。",
       "CLI send / check：经 gateLocalRequest 走同一 evaluate()，匿名本地调用记为 local-cli。",
-      "MCP stdio：没有 bearer token，因此持有 admin 身份 —— lockdown（adminCanProxy=false）同样拦住它，只留只读的统计工具。",
-      "scoped token 可以只给某个域名、某条路径、若干 Cookie 名、时限与次数上限。",
+      "MCP stdio 没有 bearer token，因此按 admin 身份受 lockdown（adminCanProxy=false）约束，只留只读统计工具。",
+      "scoped token 可只给某个域名、某条路径、若干 Cookie 名、时限与次数上限。",
     ],
     source: "docs/security.md §4b",
     tests: "test/platform8.test.ts、test/platform19.test.ts、test/platform20.test.ts",
@@ -140,74 +187,68 @@ export const COMPLIANCE: CompliancePoint[] = [
     key: "audit",
     icon: "SafetyCertificateOutlined",
     title: "全量审计，且能证明没被改",
-    claim: "每一次读取、注入、拒绝、导出都落一条 JSONL；记录之间 sha256 链式相连，链头再用 HMAC 锚点签名。",
+    claim: "每次读取、注入、拒绝、导出都落一条 JSONL，记录间 sha256 链式相连，链头再由 HMAC 锚点签名。",
     mechanism: [
-      "记录只有指纹、域名、路径、计数、脱敏次数、请求 id —— 不存名字与值，查询串在写入时被剥离。",
-      "每条记录带 prev + hash = sha256(prev + 规范化记录)，audit verify 能定位被改、被插入、被挖洞的那一行。",
-      "整段截断再重算哈希这类「自洽重建」由签名锚点识别：锚点签名链头/签定时链尾/计数，key 存于工作区（0600，只打印指纹）。",
-      "audit anchor export 产出可离线比对的见证文件（只有链头/链尾/计数），不含任何审计记录；audit anchor compare / import 判定一致与否。",
-      "storage verify 把链、锚点、导入的见证三件事一起核对。",
+      "记录只有指纹、域名、路径、计数、脱敏次数、请求 id；查询串写入时被剥离。",
+      "每条带 prev + hash = sha256(prev + 规范化记录)，audit verify 能定位被改、被插入、被挖洞的那一行。",
+      "整段截断重建由签名锚点识别：锚点签链头、链尾与计数，key 存于工作区（0600，只打印指纹）。",
+      "audit anchor export 产出可离线比对的见证文件（只有链头/链尾/计数）；compare / import 判定一致与否。",
+      "storage verify 把链、锚点、导入的见证一起核对。",
     ],
     source: "docs/security.md §5",
-    tests: "test/platform2.test.ts、test/platform13.test.ts、test/platform14.test.ts、test/platform21.test.ts（锚点与见证）",
+    tests: "test/platform2.test.ts、test/platform13.test.ts、test/platform21.test.ts",
   },
   {
     key: "isolation",
     icon: "CloudServerOutlined",
     title: "只在本机回环上运行",
-    claim: "daemon 只绑 127.0.0.1，这是硬不变式而不是默认值：任何非回环 host 在启动时就被拒绝。",
+    claim: "daemon 只绑 127.0.0.1，这是硬不变式：任何非回环 host 在启动时就被拒绝。",
     mechanism: [
       "0.0.0.0、局域网 IP、:: 等地址在启动校验时直接报错退出。",
       "listen 之后再次核对实际绑定地址。",
       "没有任何配置路径能把 Cookie 注入暴露到本机之外。",
     ],
     source: "docs/security.md §6",
-    tests: "test/server.test.ts 等启动校验用例",
+    tests: "test/server.test.ts",
   },
 ];
 
 export interface FaqItem {
   q: string;
+  /** at most two sentences */
   a: string;
 }
 
+/** Five questions that carry the whole argument; the honest limits sit beside them. */
 export const FAQ: FaqItem[] = [
   {
-    q: "AI 真的完全接触不到 Cookie 值吗？",
-    a: "在你的正常使用路径上接触不到：值在 read-cookies 进程内解密、被注入到请求里，响应里的值在返回给模型之前已被替换掉。唯一的例外是你在终端里亲手确认过的 --reveal / 明文 export —— 那是你自己明确要求的动作，而且会被审计。",
+    q: "AI 真的接触不到 Cookie 值吗？",
+    a: "正常路径上接触不到：值在工具进程内解密、注入，响应里的值在返回前已被替换。唯一例外是你在终端亲手确认过的 --reveal。",
   },
   {
     q: "那 AI 怎么「使用」登录态？",
-    a: "通过本机的 daemon（127.0.0.1）或 CLI/MCP 发起请求。模型给出 URL 和要调用的参数，read-cookies 负责取 Cookie、按作用域附加、发请求、脱敏响应再返回。模型看到的是接口返回的数据，不是凭据本身。",
+    a: "通过本机 daemon、CLI 或 MCP 发起请求，拿到的是接口返回的数据，不是凭据本身。",
   },
   {
     q: "这和把 Cookie 直接喂给模型有什么区别？",
-    a: "提示词里的值会进对话历史、日志和后续上下文，而且无法按域名、按时长收回。read-cookies 的注入在进程边界内完成，作用域由策略约束，scoped token 还能限定域名、路径、Cookie 名、有效期和请求次数。",
+    a: "提示词里的值会进历史、日志和后续上下文，且收不回来。read-cookies 的注入在进程边界内完成，scoped token 还能限定域名、路径、次数与有效期。",
   },
   {
-    q: "如果 AI 被提示词注入了，让它去 echo 接口回显 Cookie 呢？",
-    a: "响应脱敏默认开启：注入过的值出现在正文、响应头、重定向地址或 Base64 里都会被替换为 [REDACTED:...] 并计数。组织可以把 scrubRequired 打开，这时连逐请求关闭脱敏都会被三个入口一致拒绝。",
+    q: "AI 被提示词注入，让它去 echo 接口回显呢？",
+    a: "响应脱敏默认开启：注入过的值出现在正文、响应头、重定向地址或 Base64 里都会被替换并计数。组织强制 scrubRequired 时，三个入口一致拒绝关闭脱敏。",
   },
   {
-    q: "审计日志会不会自己把 Cookie 存起来？",
-    a: "不会。审计层只接受指纹、域名、路径、计数与请求 id，名字和值从不写入，查询串在写入前被剥离。你可以自己用 audit show 检查任何一条记录。",
+    q: "审计日志能证明没被改吗？",
+    a: "局部修改、插入、中间删除会被 sha256 链在 audit verify 里指出行号；整段重建由 HMAC 锚点识别。",
   },
-  {
-    q: "审计日志被改了能发现吗？",
-    a: "局部修改、插入、中间删除都会被 sha256 链在 audit verify 里指出具体行号。整段截断后重算哈希这种自洽重建，则由 HMAC 锚点识别 —— 链头、链尾或计数对不上就会被报错；key 缺失或被替换同样报错而不是静默通过。",
-  },
-  {
-    q: "它拦得住同用户权限的其他进程吗？",
-    a: "不拦。AI 和你用的是同一个账户，它本可以直接读数据库或 keychain。read-cookies 降低的是「随手或被迫泄露」的成本并让行为可审计；要限制同权限软件，需要沙箱等互补措施。这一点文档里写得很直白，没有回避。",
-  },
-  {
-    q: "支持哪些浏览器和平台？",
-    a: "macOS 上的 Chromium 系（Chrome / Edge / Brave 等）、Firefox 与 Safari。Chromium 首次解密会弹 keychain 授权；Safari 需要给终端 App 完全磁盘访问权限。运行时零依赖，只要 Node ≥ 22.18。",
-  },
-  {
-    q: "怎么把它接到我自己的 agent 里？",
-    a: "三条路径任选：本机 daemon 的 /v1/request（任何语言），CLI 的 send/check，或 MCP stdio 工具（cookies_proxy_request / cookies_check / cookies_count）。仓库里的 SDK 覆盖 100 种语言客户端与调用样例。",
-  },
+];
+
+/** What the tool explicitly does not do. A list, not prose. */
+export const LIMITS: string[] = [
+  "同权限的其他进程（含 AI 自己的 shell）能直接读浏览器数据库、keychain 或本工具文件 —— 这需要沙箱等互补手段。",
+  "目标站点始终能看到自己的 Cookie，这正是「复用会话」的含义。",
+  "值被站点变换过（哈希、截断、拆分）时逐字匹配失效；短于 8 字节的值在自由文本中不替换。",
+  "审计链是「防篡改可察觉」，不是「不可篡改」—— 拿到 key 的人可以重新签名。",
 ];
 
 /** The end-to-end flow, rendered as a step timeline. */
@@ -218,4 +259,51 @@ export const FLOW: Array<{ title: string; detail: string }> = [
   { title: "发出请求并处理重定向", detail: "每一跳重新判定作用域，跨域丢弃调用方的 authorization。" },
   { title: "响应脱敏", detail: "登记过的值在正文 / Base64 / 头 / Location 中被替换并计数。" },
   { title: "审计与返回", detail: "写一条链式记录，签名锚点保护；把脱敏后的响应交给 AI。" },
+];
+
+/** Getting-started snippets, one per entry point. */
+export const QUICKSTART: Array<{ name: string; snippet: string }> = [
+  {
+    name: "Daemon",
+    snippet: `# 任何语言都可以：本机 daemon，127.0.0.1
+curl -s http://127.0.0.1:8787/v1/request \\
+  -H "authorization: Bearer $READ_COOKIES_TOKEN" \\
+  -H "content-type: application/json" \\
+  -d '{"url":"https://api.example.com/v1/me","method":"GET"}'
+
+# 返回脱敏后的响应；Cookie 从未出现在这个响应里`,
+  },
+  {
+    name: "CLI",
+    snippet: `# 一次注入，打印脱敏后的响应
+node src/cli.ts send --url https://api.example.com/v1/me
+
+# 策略与审计和 daemon 完全相同（gateLocalRequest）
+node src/cli.ts policy scrub-required on`,
+  },
+  {
+    name: "MCP",
+    snippet: `# MCP stdio：工具调用走同一份策略
+cookies_proxy_request { "url": "https://api.example.com/v1/me" }
+cookies_check        { "url": "https://api.example.com/login" }
+cookies_count        { "domain": "example.com" }
+
+# lockdown 时 adminCanProxy=false 会拦住写入类工具`,
+  },
+];
+
+/** A compact set of facts under the hero: what it is, in three lines. */
+export const FACTS: Array<{ title: string; detail: string }> = [
+  {
+    title: "本机进程，不是云服务",
+    detail: "CLI、127.0.0.1 上的 daemon、MCP stdio 三种方式，没有账号、没有上传。",
+  },
+  {
+    title: "给 AI 用的注入层",
+    detail: "模型给出 URL，工具取 Cookie、按作用域附加、脱敏响应。",
+  },
+  {
+    title: "零运行时依赖",
+    detail: "有 Node ≥ 22.18 就能跑；100 种语言的 SDK 都是同一个 daemon 的客户端。",
+  },
 ];

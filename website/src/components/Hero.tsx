@@ -2,58 +2,32 @@ import { CodeOutlined, GithubOutlined } from "@ant-design/icons";
 import { Button, Space, Tag } from "antd";
 import { RepoBadge } from "./RepoBadge";
 import { REPO_URL } from "../lib/githubStars";
+import { HERO } from "../content/site";
 import { VARS } from "../theme";
+
+const TAG_STYLE = { margin: 0, background: "transparent", borderColor: VARS.border, color: VARS.textMuted };
 
 export function Hero() {
   return (
-    <header style={{ paddingTop: 72, paddingBottom: 64, position: "relative", overflow: "hidden" }}>
+    <header className="hero">
       {/* a faint grid, drawn locally — no images, no external assets */}
-      <div
-        aria-hidden
-        style={{
-          position: "absolute",
-          inset: 0,
-          backgroundImage: `linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px)`,
-          backgroundSize: "48px 48px",
-          maskImage: "radial-gradient(ellipse 70% 60% at 50% 0%, #000 30%, transparent 100%)",
-          WebkitMaskImage: "radial-gradient(ellipse 70% 60% at 50% 0%, #000 30%, transparent 100%)",
-          pointerEvents: "none",
-        }}
-      />
+      <div aria-hidden className="hero-grid" />
       <div className="container" style={{ position: "relative" }}>
         <RepoBadge />
 
-        <Space size={8} style={{ marginBottom: 20 }}>
-          <Tag style={{ margin: 0, background: "transparent", borderColor: VARS.accent, color: VARS.accent }}>
-            开源 · Apache-2.0
-          </Tag>
-          <Tag style={{ margin: 0, background: "transparent", borderColor: VARS.border, color: VARS.textMuted }}>
-            Node ≥ 22.18 · 零运行时依赖
-          </Tag>
-          <Tag style={{ margin: 0, background: "transparent", borderColor: VARS.border, color: VARS.textMuted }}>
-            macOS
-          </Tag>
+        <Space size={8} wrap style={{ marginBottom: 24 }}>
+          <Tag style={TAG_STYLE}>CLI / daemon / MCP</Tag>
+          <Tag style={TAG_STYLE}>Apache-2.0</Tag>
+          <Tag style={TAG_STYLE}>macOS / Node ≥ 22.18</Tag>
         </Space>
 
-        <h1
-          style={{
-            fontSize: "clamp(34px, 5.2vw, 62px)",
-            lineHeight: 1.08,
-            fontWeight: 700,
-            letterSpacing: "-0.035em",
-            margin: "0 0 20px",
-            maxWidth: 900,
-          }}
-        >
-          让 AI 用上你的 Cookie，
+        <h1 className="hero-title">
+          {HERO.title}
           <br />
-          <span style={{ color: VARS.accent }}>却永远看不到它。</span>
+          <span style={{ color: VARS.accent }}>{HERO.titleAccent}</span>
         </h1>
 
-        <p style={{ color: VARS.textMuted, fontSize: 18, maxWidth: 680, margin: "0 0 28px" }}>
-          read-cookies 是一个只在你本机运行的 Cookie 注入工具。AI 代理可以带着你已登录的会话去调接口、看后台；
-          Cookie 值在工具进程里完成解密与注入，从不进入模型的上下文。
-        </p>
+        <p className="hero-lede">{HERO.lede}</p>
 
         <Space size={12} wrap>
           <Button type="primary" size="large" href="#compliance" icon={<CodeOutlined />}>
@@ -64,7 +38,7 @@ export function Hero() {
           </Button>
         </Space>
 
-        <div className="split" style={{ marginTop: 56 }}>
+        <div className="split">
           <div className="pane">
             <div className="pane-head">
               <span className="dot" style={{ background: VARS.danger }} />

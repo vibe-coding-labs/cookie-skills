@@ -7,6 +7,7 @@ import { Hero } from "./components/Hero";
 import { What } from "./components/What";
 import { Problems } from "./components/Problems";
 import { Compliance } from "./components/Compliance";
+import { Start } from "./components/Start";
 import { Faq } from "./components/Faq";
 import { Footer } from "./components/Footer";
 
@@ -58,6 +59,7 @@ export function App() {
           <What />
           <Problems />
           <Compliance />
+          <Start />
           <Faq />
         </main>
         <Footer />

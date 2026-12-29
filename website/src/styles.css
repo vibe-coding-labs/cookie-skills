@@ -127,11 +127,69 @@ a:hover {
   .container {
     padding: 0 16px;
   }
+
+  /* narrow screens: the page breathes less vertically so the next section is
+     reachable in one thumb-scroll */
+  .hero {
+    padding: 40px 0 48px;
+  }
+
+  .section {
+    padding: 56px 0;
+  }
+
+  .section-head {
+    margin-bottom: 28px;
+  }
+
+  .flow li {
+    grid-template-columns: 24px minmax(0, 1fr);
+    padding: 12px 14px;
+  }
+}
+
+/* hero: one column of copy, then the agent/tool comparison. The grid is a
+   local CSS gradient, not an image. */
+.hero {
+  position: relative;
+  overflow: hidden;
+  padding: 64px 0 72px;
+}
+
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, var(--grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.55), transparent 88%);
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.55), transparent 88%);
+  pointer-events: none;
+}
+
+.hero-title {
+  max-width: 18ch;
+  margin: 0 0 20px;
+  font-size: clamp(34px, 5.6vw, 60px);
+  font-weight: 600;
+  line-height: 1.14;
+  letter-spacing: -0.025em;
+}
+
+/* the lede is the first-screen body: one or two sentences, capped at a
+   comfortable measure so it never turns into a paragraph */
+.hero-lede {
+  max-width: 60ch;
+  margin: 0 0 32px;
+  color: var(--text-muted);
+  font-size: 17px;
+  line-height: 1.6;
 }
 
 /* section shell */
 .section {
-  padding: 88px 0;
+  padding: 80px 0;
   border-top: 1px solid var(--border);
 }
 
@@ -140,31 +198,33 @@ a:hover {
 }
 
 .section-head {
-  max-width: 760px;
-  margin-bottom: 44px;
-}
-
-.eyebrow {
-  font-family: var(--mono);
-  font-size: 12px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--accent);
-  margin-bottom: 14px;
+  max-width: 680px;
+  margin-bottom: 40px;
 }
 
 .section-head h2 {
-  font-size: clamp(26px, 3.4vw, 38px);
-  line-height: 1.25;
+  font-size: clamp(26px, 3.4vw, 36px);
+  line-height: 1.22;
   font-weight: 600;
-  margin: 0 0 14px;
+  margin: 0 0 12px;
   letter-spacing: -0.02em;
 }
 
 .section-head p {
   color: var(--text-muted);
   font-size: 16px;
+  line-height: 1.6;
   margin: 0;
+}
+
+/* section label: sentence case, accent colour, no uppercase tracking — an
+   all-caps tracked eyebrow is the templated-default tell we are avoiding */
+.eyebrow {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--accent);
+  margin-bottom: 12px;
 }
 
 /* code blocks */
@@ -210,6 +270,7 @@ a:hover {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 18px;
+  margin-top: 40px;
 }
 
 @media (max-width: 860px) {
@@ -271,41 +332,78 @@ a:hover {
   color: var(--accent);
 }
 
-/* compliance cards: a left rule carries the "this is an invariant" weight */
+/* compliance cards: a left rule carries the "this is an invariant" weight.
+   The first screen carries the title, one-sentence claim and the citation;
+   the mechanism is behind a per-card toggle so seven cards stay skimmable. */
 .point {
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent-dim);
   border-radius: 12px;
   background: var(--surface);
-  padding: 22px 24px;
+  padding: 20px 22px;
+}
+
+.point-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
 }
 
 .point h3 {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
-  margin: 0 0 8px;
+  margin: 0;
   letter-spacing: -0.01em;
 }
 
 .point .claim {
   color: var(--text);
   font-size: 14.5px;
+  line-height: 1.6;
+  max-width: 62ch;
   margin: 0 0 14px;
 }
 
-.point ul {
-  margin: 0 0 16px;
-  padding-left: 20px;
+.point-mechanism {
+  margin: 4px 0 0;
+  padding-left: 18px;
   color: var(--text-muted);
   font-size: 13.5px;
+  line-height: 1.6;
 }
 
-.point li {
+.point-mechanism li {
   margin-bottom: 6px;
 }
 
-.point li::marker {
+.point-mechanism li::marker {
   color: var(--accent-dim);
+}
+
+/* the toggle is a real control, so it gets a 44px hit area and a visible ring */
+.point-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.point-toggle:hover {
+  text-decoration: underline;
+}
+
+.point-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .point-foot {
@@ -337,6 +435,7 @@ a:hover {
 .problem p {
   color: var(--text-muted);
   font-size: 14px;
+  line-height: 1.6;
   margin: 0 0 12px;
 }
 
@@ -346,6 +445,169 @@ a:hover {
   display: flex;
   gap: 8px;
   align-items: baseline;
+}
+
+/* the one-sentence conclusion under the four cards */
+.punch {
+  max-width: 68ch;
+  margin: 28px 0 0;
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--text);
+}
+
+/* what-it-is facts: three short lines, not three paragraphs */
+.fact {
+  height: 100%;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.fact-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+
+.fact-detail {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+/* get started: one wide snippet, then the six-step path as a numbered grid —
+   the list is too tall to sit beside a 240px code block without a dead gap */
+.start-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+
+.start-code {
+  max-width: 840px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.flow {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+}
+
+@media (max-width: 900px) {
+  .flow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .flow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.flow {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  counter-reset: none;
+}
+
+.flow li {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 2px 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.flow li + li {
+  margin-top: 8px;
+}
+
+.flow-n {
+  grid-row: span 2;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--accent-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.flow-t {
+  font-size: 14.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.flow-d {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+/* FAQ: antd Collapse carries the mechanics; these two classes just set type */
+.faq-q {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.faq-a {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--text-muted);
+}
+
+.faq-a-wrap {
+  padding: 4px 0 8px;
+}
+
+/* the honest limits: a list beside the FAQ, not another accordion */
+.limits {
+  margin-top: 32px;
+  padding: 20px 22px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.limits-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.limits ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.limits li + li {
+  margin-top: 6px;
+}
+
+.limits-src {
+  margin-top: 12px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 /* footer */
@@ -362,6 +624,26 @@ a:hover {
   gap: 12px 28px;
   align-items: center;
   justify-content: space-between;
+}
+
+.foot-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+
+.foot-tagline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: baseline;
+}
+
+.foot-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
 }
 
 @media (prefers-reduced-motion: reduce) {

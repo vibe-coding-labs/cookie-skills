@@ -37,6 +37,7 @@ async function loadPlaywright() {
   const candidates = [
     process.env.PLAYWRIGHT_MODULE,
     "playwright",
+    join(ROOT, "node_modules", "playwright", "index.js"),
     "/home/cc11001100/seed-work/node_modules/playwright/index.js",
   ].filter((c) => typeof c === "string" && c.length > 0);
   for (const spec of candidates) {
@@ -48,6 +49,26 @@ async function loadPlaywright() {
     }
   }
   return null;
+}
+
+/**
+ * A browser we can actually drive: a Chromium binary named by
+ * PLAYWRIGHT_CHROMIUM exists on disk, and Playwright can launch it. Returns
+ * null (→ the test skips) when the environment has no usable browser, so a
+ * CI runner without Playwright never hangs on a download.
+ */
+async function launchBrowser(playwright) {
+  const named = process.env.PLAYWRIGHT_CHROMIUM;
+  if (typeof named === "string" && named.length > 0 && !existsSync(named)) return null;
+  try {
+    return await playwright.chromium.launch({
+      executablePath: named,
+      args: ["--no-sandbox"],
+      timeout: 20000,
+    });
+  } catch {
+    return null;
+  }
 }
 
 function serveDist() {
@@ -80,18 +101,19 @@ test("构建产物在浏览器里只请求自己与 GitHub API，且二次访问
     t.skip("找不到 Playwright 模块（设置 PLAYWRIGHT_MODULE 指向其入口后重跑）");
     return;
   }
+  const browser = await launchBrowser(playwright);
+  if (browser === null) {
+    t.skip("没有可启动的 Chromium（设置 PLAYWRIGHT_CHROMIUM 指向浏览器可执行文件后重跑）");
+    return;
+  }
 
   const server = await serveDist();
   const base = `http://127.0.0.1:${server.address().port}/`;
-  const browser = await playwright.chromium.launch({
-    executablePath: process.env.PLAYWRIGHT_CHROMIUM,
-    args: ["--no-sandbox"],
-  });
   const external = [];
+  let apiCalls = 0;
   try {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await ctx.newPage();
-    let apiCalls = 0;
     const note = (req) => {
       const host = new URL(req.url()).hostname;
       if (host === "api.github.com") apiCalls += 1;
@@ -116,11 +138,11 @@ test("构建产物在浏览器里只请求自己与 GitHub API，且二次访问
       { timeout: 15000 },
     );
 
-    // second visit: a warm cache means no request at all to any other host
-    const before = external.length;
+    // second visit: a warm cache means no request at all to any other host —
+    // not even to the API itself
+    const before = apiCalls + external.length;
     await page.reload({ waitUntil: "networkidle" });
-    const after = external.length;
-    assert.equal(after - before, 0, `二次访问发起了外部请求：${external.slice(before).join(", ")}`);
+    assert.equal(apiCalls + external.length - before, 0, "二次访问仍在发请求，缓存没有生效");
 
     // any outside host at all is a failure, allowlisted or not
     assert.deepEqual(external, []);
