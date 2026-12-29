@@ -173,6 +173,8 @@ npm run lint:sdk   # validate 100-language SDK inventory/marking consistency
 npm run verify:sdk # live-verify SDKs against a real daemon where a toolchain exists
 ```
 
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) splits the work so macOS only runs what only macOS can run while Linux carries the full sweep: `gates` on macos-14 runs typecheck + the full suite + SDK lint + docs freshness (single Node 24.x); `test-linux` on ubuntu-24.04 runs the same suite plus conformance; `node-floor` proves the Node 22.18.0 minimum on Linux; `verify` live-verifies the SDKs on macOS for languages whose toolchain is present. macOS work is trimmed to a time budget because the org is on the free plan — 2,000 included minutes a month, macOS billed 10× — and in December 2026 a matrix of macOS jobs exhausted the quota, after which every later run had its macOS jobs cancelled outright.
+
 ## Security scanning
 
 Every push and pull request runs [`.github/workflows/secret-scan.yml`](.github/workflows/secret-scan.yml): [gitleaks](https://github.com/gitleaks/gitleaks) 8.28.0 over the **full git history** with the repository's [`.gitleaks.toml`](.gitleaks.toml). The config keeps every default rule and only allow-lists two test fixtures by file **and** literal (the jwt.io sample token in `test/platform2.test.ts`, a synthetic `s3cr3t-` cookie value in `test/platform19.test.ts`) — a real credential anywhere else still fails the build. The pre-publication audit of all 37 commits is recorded in [`docs/audits/2026-12-29-public-repo-secret-audit.md`](docs/audits/2026-12-29-public-repo-secret-audit.md).

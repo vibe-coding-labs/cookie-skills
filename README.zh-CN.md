@@ -171,6 +171,8 @@ npm run lint:sdk   # 校验 100 语言 SDK 清点/标记一致性
 npm run verify:sdk # 对装有工具链的语言做真实 daemon 实测
 ```
 
+CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）按「macOS 只跑只有 macOS 能跑的、Linux 扛全量」分工：`gates` 在 macos-14 上跑 typecheck + 全量测试 + SDK lint + 文档新鲜度（Node 24.x 单版本）；`test-linux` 在 ubuntu-24.04 上跑同一套测试与 conformance；`node-floor` 在 Linux 上单独证明 Node 22.18.0 门槛；`verify` 在 macOS 上对装了工具链的语言做真实 daemon 实测。macOS 任务按时长预算裁剪，是因为 org 为免费套餐、每月只有 2000 分钟、macOS 按 10 倍计费——2026 年 12 月曾因矩阵式 macOS 任务把额度烧穿，后续每次运行的 macOS 任务都被直接取消。
+
 ## 凭据扫描
 
 每次 push 与 pull request 都会跑 [`.github/workflows/secret-scan.yml`](.github/workflows/secret-scan.yml)：用 [gitleaks](https://github.com/gitleaks/gitleaks) 8.28.0 配合仓库内的 [`.gitleaks.toml`](.gitleaks.toml) 扫**完整 git 历史**。配置保留全部默认规则，只按「文件 **且** 字面量」双重锚定放行两处测试夹具（`test/platform2.test.ts` 的 jwt.io 示例 token、`test/platform19.test.ts` 的合成 `s3cr3t-` 假值）——真实凭据出现在任何其它位置依然会让 CI 失败。公开前对全部 37 个提交的审计结论见 [`docs/audits/2026-12-29-public-repo-secret-audit.md`](docs/audits/2026-12-29-public-repo-secret-audit.md)。
