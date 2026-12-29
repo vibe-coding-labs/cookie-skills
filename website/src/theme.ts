@@ -100,6 +100,10 @@ export function antdTheme(scheme: ColorScheme): ThemeConfig {
       fontFamily:
         "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', Roboto, Helvetica, Arial, sans-serif",
       fontSize: 15,
+      // 400 / 500 / 600 only, and no 700 heading step: a fourth weight reads as
+      // a different typeface, not a stronger emphasis
+      fontWeightStrong: 600,
+      lineHeight: 1.6,
       wireframe: false,
     },
     components: {

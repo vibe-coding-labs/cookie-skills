@@ -30,7 +30,7 @@ export function Problems() {
         </Row>
 
         <p className="punch">
-          <strong style={{ color: VARS.accent }}>共同点：</strong>
+          <span className="punch-lead">共同点：</span>
           {PROBLEMS_PUNCH}
         </p>
       </div>

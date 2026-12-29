@@ -49,7 +49,7 @@ export function RepoBadge({ align = "start" }: { align?: "start" | "end" }) {
       target="_blank"
       rel="noopener noreferrer"
       style={{ alignSelf: align === "end" ? "flex-end" : "flex-start" }}
-      title={countText === null ? REPO_NAME : `${REPO_NAME} · ${stars} 个 star`}
+      title={countText === null ? REPO_NAME : `, ${stars} 个 star`}
     >
       <GithubIcon aria-hidden />
       <span className="repo-badge-name">{REPO_NAME}</span>

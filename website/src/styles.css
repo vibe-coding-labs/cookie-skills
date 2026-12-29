@@ -59,9 +59,9 @@ a:hover {
   width: max-content;
   max-width: 100%;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   margin-bottom: 24px;
-  padding: 8px 14px;
+  padding: 8px 16px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface);
@@ -90,14 +90,14 @@ a:hover {
 
 .repo-badge-name {
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .repo-badge-stars {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding-left: 10px;
+  padding-left: 12px;
   border-left: 1px solid var(--border);
   color: var(--warn);
 }
@@ -144,7 +144,7 @@ a:hover {
 
   .flow li {
     grid-template-columns: 24px minmax(0, 1fr);
-    padding: 12px 14px;
+    padding: 12px 16px;
   }
 }
 
@@ -235,7 +235,7 @@ a:hover {
   background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 16px 18px;
+  padding: 16px 20px;
   overflow-x: auto;
   white-space: pre;
   color: var(--code-fg);
@@ -269,7 +269,7 @@ a:hover {
 .split {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 18px;
+  gap: 16px;
   margin-top: 40px;
 }
 
@@ -289,10 +289,10 @@ a:hover {
 .pane-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--border);
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-muted);
 }
 
@@ -340,14 +340,14 @@ a:hover {
   border-left: 3px solid var(--accent-dim);
   border-radius: 12px;
   background: var(--surface);
-  padding: 20px 22px;
+  padding: 20px 24px;
 }
 
 .point-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 
 .point h3 {
@@ -359,22 +359,22 @@ a:hover {
 
 .point .claim {
   color: var(--text);
-  font-size: 14.5px;
+  font-size: 15px;
   line-height: 1.6;
   max-width: 62ch;
-  margin: 0 0 14px;
+  margin: 0 0 16px;
 }
 
 .point-mechanism {
   margin: 4px 0 0;
-  padding-left: 18px;
+  padding-left: 16px;
   color: var(--text-muted);
-  font-size: 13.5px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.65;
 }
 
-.point-mechanism li {
-  margin-bottom: 6px;
+.point-mechanism li + li {
+  margin-top: 8px;
 }
 
 .point-mechanism li::marker {
@@ -386,12 +386,12 @@ a:hover {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-  padding: 0 2px;
+  padding: 0;
   border: 0;
   background: none;
   color: var(--accent);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.2;
   cursor: pointer;
 }
@@ -421,13 +421,13 @@ a:hover {
 .problem {
   border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 20px 22px;
+  padding: 20px 24px;
   background: var(--surface);
   height: 100%;
 }
 
 .problem h3 {
-  font-size: 16.5px;
+  font-size: 16px;
   font-weight: 600;
   margin: 0 0 8px;
 }
@@ -440,7 +440,8 @@ a:hover {
 }
 
 .problem .symptom {
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 1.6;
   color: var(--warn);
   display: flex;
   gap: 8px;
@@ -456,10 +457,15 @@ a:hover {
   color: var(--text);
 }
 
+.punch-lead {
+  color: var(--accent);
+  font-weight: 500;
+}
+
 /* what-it-is facts: three short lines, not three paragraphs */
 .fact {
   height: 100%;
-  padding: 18px 20px;
+  padding: 20px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
@@ -469,7 +475,7 @@ a:hover {
   font-size: 15px;
   font-weight: 600;
   color: var(--text);
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .fact-detail {
@@ -515,25 +521,14 @@ a:hover {
   }
 }
 
-.flow {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  counter-reset: none;
-}
-
 .flow li {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr);
-  gap: 2px 12px;
-  padding: 14px 16px;
+  gap: 4px 16px;
+  padding: 16px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
-}
-
-.flow li + li {
-  margin-top: 8px;
 }
 
 .flow-n {
@@ -546,14 +541,14 @@ a:hover {
 }
 
 .flow-t {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 500;
   color: var(--text);
 }
 
 .flow-d {
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.6;
   color: var(--text-muted);
 }
 
@@ -578,7 +573,7 @@ a:hover {
 /* the honest limits: a list beside the FAQ, not another accordion */
 .limits {
   margin-top: 32px;
-  padding: 20px 22px;
+  padding: 20px 24px;
   border: 1px solid var(--border);
   border-left: 3px solid var(--warn);
   border-radius: 12px;
@@ -588,12 +583,12 @@ a:hover {
 .limits-title {
   font-size: 14px;
   font-weight: 600;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .limits ul {
   margin: 0;
-  padding-left: 18px;
+  padding-left: 16px;
   color: var(--text-muted);
   font-size: 14px;
   line-height: 1.6;
@@ -642,7 +637,7 @@ a:hover {
 .foot-links a {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-height: 32px;
 }
 

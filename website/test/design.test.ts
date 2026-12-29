@@ -1,0 +1,84 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+/**
+ * Design-system rules from the local UI skills (typography, spacing,
+ * colour-palette, motion, frontend-design), enforced against styles.css so a
+ * later edit cannot quietly reintroduce 11px text, a fourth weight, an
+ * off-grid padding or a wide letter-spaced all-caps label.
+ */
+
+const here = dirname(fileURLToPath(import.meta.url));
+const css = readFileSync(join(here, "..", "src", "styles.css"), "utf8");
+
+/** every declaration of a property, as raw values */
+function decls(prop: string): string[] {
+  const re = new RegExp(`\\b${prop}:\\s*([^;{}]+);`, "g");
+  return [...css.matchAll(re)].map((m) => m[1].trim());
+}
+
+/** ordered px numbers inside a value, ignoring keywords and percentages */
+function px(value: string): number[] {
+  return [...value.matchAll(/(-?\d+(?:\.\d+)?)px/g)].map((m) => Number(m[1]));
+}
+
+const ALLOWED_WEIGHTS = new Set(["400", "500", "600"]);
+const SPACING_PROPS = ["padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", "gap", "row-gap", "column-gap"];
+
+test("字号不低于 12px", () => {
+  const sizes = decls("font-size");
+  assert.ok(sizes.length > 0, "styles.css 应当声明字号");
+  for (const v of sizes) {
+    for (const n of px(v)) assert.ok(n >= 12, `font-size ${v} 小于 12px`);
+  }
+});
+
+test("字重只用 400/500/600", () => {
+  const weights = decls("font-weight");
+  for (const v of weights) {
+    const n = v.trim();
+    assert.ok(ALLOWED_WEIGHTS.has(n) || n === "inherit", `font-weight ${v} 不在 400/500/600 内`);
+  }
+});
+
+test("间距落在 4 的倍数（小于 8px 的微调除外）", () => {
+  for (const prop of SPACING_PROPS) {
+    for (const v of decls(prop)) {
+      if (v.includes("auto") || v.includes("%")) continue;
+      for (const n of px(v)) {
+        assert.ok(n === 0 || n < 8 || n % 4 === 0, `${prop}: ${v} 的 ${n}px 不在 4 的倍数上`);
+      }
+    }
+  }
+});
+
+test("不用手写投影：层级靠 1px 边框", () => {
+  assert.deepEqual(decls("box-shadow"), [], "styles.css 不应声明 box-shadow");
+});
+
+test("动效只动 transform/opacity/颜色，时长取自 100/150/200/300ms", () => {
+  const props = decls("transition-property").flatMap((v) => v.split(",").map((s) => s.trim()));
+  const allowed = new Set(["transform", "opacity", "color", "border-color", "background-color", "background", "outline-color", "none"]);
+  for (const p of props) assert.ok(allowed.has(p), `transition-property 含 ${p}`);
+
+  for (const v of decls("transition")) {
+    assert.ok(!v.includes("all"), `transition 不应写 all：${v}`);
+    const ms = [...v.matchAll(/(\d+)ms/g)].map((m) => Number(m[1]));
+    for (const n of ms) assert.ok([100, 150, 200, 300].includes(n), `时长 ${n}ms 不在 100/150/200/300`);
+  }
+});
+
+test("尊重 reduced-motion", () => {
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/, "缺少 reduced-motion 规则");
+});
+
+test("没有全大写、宽字距的 eyebrow", () => {
+  assert.ok(!/text-transform:\s*uppercase/i.test(css), "styles.css 不应使用 text-transform: uppercase");
+  for (const v of decls("letter-spacing")) {
+    const em = v.match(/^([-+]?\d+(?:\.\d+)?)em$/);
+    if (em) assert.ok(Math.abs(Number(em[1])) <= 0.04, `letter-spacing ${v} 过宽`);
+  }
+});

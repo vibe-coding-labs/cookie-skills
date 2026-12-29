@@ -36,7 +36,7 @@ export function Faq() {
               <li key={l}>{l}</li>
             ))}
           </ul>
-          <div className="limits-src">docs/security.md · Out of scope</div>
+          <div className="limits-src">出处：read-cookies/docs/security.md，Out of scope 一节</div>
         </div>
       </div>
     </section>
