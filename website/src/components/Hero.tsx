@@ -1,8 +1,8 @@
 import { CodeOutlined, GithubOutlined } from "@ant-design/icons";
 import { Button, Space, Tag } from "antd";
+import { RepoBadge } from "./RepoBadge";
+import { REPO_URL } from "../lib/githubStars";
 import { VARS } from "../theme";
-
-const REPO = "https://github.com/vibe-coding-labs/cookie-skills";
 
 export function Hero() {
   return (
@@ -21,6 +21,8 @@ export function Hero() {
         }}
       />
       <div className="container" style={{ position: "relative" }}>
+        <RepoBadge />
+
         <Space size={8} style={{ marginBottom: 20 }}>
           <Tag style={{ margin: 0, background: "transparent", borderColor: VARS.accent, color: VARS.accent }}>
             开源 · Apache-2.0
@@ -57,7 +59,7 @@ export function Hero() {
           <Button type="primary" size="large" href="#compliance" icon={<CodeOutlined />}>
             看合规是怎么做到的
           </Button>
-          <Button size="large" href={REPO} target="_blank" rel="noopener noreferrer" icon={<GithubOutlined />}>
+          <Button size="large" href={REPO_URL} target="_blank" rel="noopener noreferrer" icon={<GithubOutlined />}>
             查看源码
           </Button>
         </Space>
