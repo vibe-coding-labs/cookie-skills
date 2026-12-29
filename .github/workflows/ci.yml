@@ -6,21 +6,25 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Two goals pull the design in opposite directions:
-#   · catch drift early — the suite exercises macOS-only paths (Keychain stubs,
-#     binarycookies, Safari containers), so a macOS primary gate is mandatory;
-#   · keep the free org's 20-job-minute plan in mind — a matrix of macOS jobs
-#     ate the monthly budget in two pushes, which then cancelled every macOS job
-#     of later runs and left the gate permanently red. So: macOS runs exactly
-#     what only macOS can run, Linux carries the full suite.
+# Runner budget, and why macOS is dispatch-only here.
+#
+# The org is on the free plan: 2,000 included minutes a month, macOS billed
+# 10×. In December 2026 a matrix of macOS jobs exhausted that quota, and from
+# then on GitHub cancelled every macOS job of every later run in its first
+# second (started_at == completed_at, zero steps). A job that cannot start
+# still marks the run red, so a permanently-cancelled macOS job on push buys
+# nothing and costs the whole gate. Therefore:
+#   · Linux carries everything that does not need macOS — the suite selects
+#     platform-specific paths at runtime, so it passes on Linux too;
+#   · macOS verification is a workflow_dispatch job to run by hand once the
+#     quota is restored (the Keychain / Safari-container paths only exist there).
 
 jobs:
-  gates:
-    # Primary gate, single Node version: 24.x is what macOS ships and what
-    # `node:sqlite` / `node:` feature usage is tested against locally; the
-    # 22.18.0 minimum is enforced separately by the cheap floor job below.
-    runs-on: macos-14
-    timeout-minutes: 25
+  test-linux:
+    # Primary gate. Node 24.x is the version the suite is locally developed
+    # against; the 22.18.0 minimum is proven separately by node-floor.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -46,13 +50,76 @@ jobs:
       - name: Docs freshness (gen-docs --check)
         run: node sdk/gen-docs.mjs --check
         working-directory: read-cookies
+      - name: SDK conformance (drivers + daemon protocol cases)
+        run: npm run conformance
+        working-directory: read-cookies
+        env:
+          READ_COOKIES_HOME: ${{ runner.temp }}/read-cookies-home
 
-  verify:
-    # Live SDK verification against a real in-process daemon. Needs macOS for
-    # the platform-specific parts; each language case also needs its toolchain,
-    # so this job carries the language runtimes on top of the base runner image.
-    runs-on: macos-14
+  node-floor:
+    # The advertised minimum is Node ≥ 22.18.0 and it is load-bearing for the
+    # typecheck/test contract, so the suite runs there too, not just tsc.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+      - name: Install dev dependencies
+        run: npm install
+        working-directory: read-cookies
+      - name: Typecheck at the floor version
+        run: npm run typecheck
+        working-directory: read-cookies
+      - name: Tests at the floor version
+        run: npm test
+        working-directory: read-cookies
+        env:
+          READ_COOKIES_HOME: ${{ runner.temp }}/read-cookies-home
+
+  verify-linux:
+    # Live SDK verification against a real in-process daemon on the cheap
+    # runner. Each case needs its language toolchain, so the runtimes are
+    # installed here; a case whose toolchain is absent reports `skip`, never
+    # a failure.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - name: Install dev dependencies
+        run: npm install
+        working-directory: read-cookies
+      - name: Live SDK verification
+        run: npm run verify:sdk
+        working-directory: read-cookies
+        env:
+          READ_COOKIES_HOME: ${{ runner.temp }}/read-cookies-home
+
+  verify-macos:
+    # Dispatch-only on purpose — see the budget note at the top. Run it by
+    # hand once macOS minutes are restored; it exercises the same harness
+    # against the macOS-only platform paths (Keychain, Safari containers,
+    # binarycookies).
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-14
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -77,25 +144,6 @@ jobs:
       - name: Install dev dependencies
         run: npm install
         working-directory: read-cookies
-      - name: Live SDK verification
-        run: npm run verify:sdk
-        working-directory: read-cookies
-        env:
-          READ_COOKIES_HOME: ${{ runner.temp }}/read-cookies-home
-
-  test-linux:
-    # The full platform-independent suite plus conformance drivers. This is
-    # the cheap, always-run copy — it must go green on every push.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22.18.0"
-      - name: Install dev dependencies
-        run: npm install
-        working-directory: read-cookies
       - name: Typecheck
         run: npm run typecheck
         working-directory: read-cookies
@@ -104,41 +152,8 @@ jobs:
         working-directory: read-cookies
         env:
           READ_COOKIES_HOME: ${{ runner.temp }}/read-cookies-home
-      - name: SDK conformance (drivers + daemon protocol cases)
-        run: npm run conformance
+      - name: Live SDK verification
+        run: npm run verify:sdk
         working-directory: read-cookies
         env:
           READ_COOKIES_HOME: ${{ runner.temp }}/read-cookies-home
-
-  node-floor:
-    # The advertised minimum is Node ≥ 22.18.0 and it is load-bearing for the
-    # typecheck/test contract; proving it on a cheap Linux runner is enough.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22.18.0"
-      - name: Install dev dependencies
-        run: npm install
-        working-directory: read-cookies
-      - name: Typecheck at the floor version
-        run: npm run typecheck
-        working-directory: read-cookies
-
-  lint-linux:
-    # Platform-independent corpus checks also run on Linux for cheap feedback.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22.18.0"
-      - name: SDK lint
-        run: npm run lint:sdk
-        working-directory: read-cookies
-      - name: Docs freshness
-        run: node sdk/gen-docs.mjs --check
-        working-directory: read-cookies

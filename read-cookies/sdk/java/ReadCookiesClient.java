@@ -4,7 +4,7 @@
 //
 //   ReadCookiesClient c = new ReadCookiesClient();
 //   String body = c.request(Map.of("url", "https://api.github.com/user"));
-import java.io.URI;
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;

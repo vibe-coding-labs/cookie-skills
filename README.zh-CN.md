@@ -171,7 +171,7 @@ npm run lint:sdk   # 校验 100 语言 SDK 清点/标记一致性
 npm run verify:sdk # 对装有工具链的语言做真实 daemon 实测
 ```
 
-CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）按「macOS 只跑只有 macOS 能跑的、Linux 扛全量」分工：`gates` 在 macos-14 上跑 typecheck + 全量测试 + SDK lint + 文档新鲜度（Node 24.x 单版本）；`test-linux` 在 ubuntu-24.04 上跑同一套测试与 conformance；`node-floor` 在 Linux 上单独证明 Node 22.18.0 门槛；`verify` 在 macOS 上对装了工具链的语言做真实 daemon 实测。macOS 任务按时长预算裁剪，是因为 org 为免费套餐、每月只有 2000 分钟、macOS 按 10 倍计费——2026 年 12 月曾因矩阵式 macOS 任务把额度烧穿，后续每次运行的 macOS 任务都被直接取消。
+CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）把不需要 macOS 的活全放在 Linux 上：`test-linux`（ubuntu-24.04、Node 24.x）跑 typecheck + 全量测试 + SDK lint + 文档新鲜度 + conformance；`node-floor` 用宣称的最低版本 Node 22.18.0 再跑一遍同一套测试；`verify-linux` 对 runner 上装了工具链的每种语言做真实 daemon 实测。macOS 任务 `verify-macos`（typecheck + 全量测试 + 带钥匙串/Safari 容器路径的 SDK 实测）存在，但**只在手动 dispatch 时触发**：org 是免费套餐（每月 2000 分钟，macOS 按 10 倍计费），2026 年 12 月一次矩阵把额度烧穿后，GitHub 会把后续每次运行的 macOS 任务在第一秒直接取消——起不来的任务同样会把整次运行标红，所以额度恢复前改成手动跑。
 
 ## 凭据扫描
 

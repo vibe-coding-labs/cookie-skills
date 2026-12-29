@@ -29,8 +29,17 @@ const has = (cmd) => { try { execSync(`${cmd} --version >/dev/null 2>&1`); retur
 const hasTclsh = () => { try { execSync(`echo 'exit 0' | tclsh 2>/dev/null`); return true; } catch { return false; } };
 // go's flag is `go version`, not `go --version`.
 const hasGo = () => { try { execSync(`go version >/dev/null 2>&1`); return true; } catch { return false; } };
-// macOS /bin/ksh ignores --version; probe with a one-liner.
-const hasKsh = () => { try { execSync(`ksh -c 'exit 0' 2>/dev/null`); return true; } catch { return false; } };
+// Shells are the one family whose `--version` flag is unreliable (macOS /bin/ksh
+// ignores it, some zsh builds treat it as a script), so probe by command name.
+const haveCommand = (cmd) => {
+  try { execSync(`command -v ${cmd} >/dev/null 2>&1`); return true; } catch { return false; }
+};
+const hasKsh = haveCommand("ksh");
+const hasZsh = haveCommand("zsh");
+const hasBash = haveCommand("bash");
+// the perl client needs LWP::UserAgent; a distro perl without it is not a
+// usable toolchain, same rule the conformance harness applies.
+const hasPerl = () => { try { execSync("perl -MLWP::UserAgent -e 0"); return true; } catch { return false; } };
 
 const validates = {
   injected: (out, injected) => injected && out.includes("OK"),
@@ -64,17 +73,17 @@ const CASES = [
       `c = ReadCookiesClient.new(base_url: ${JSON.stringify(base)}, token: ${JSON.stringify(token)}); ` +
       `r = c.request({ url: ${JSON.stringify(up + "/probe")} }); ` +
       `puts "OK #{r['status']} #{r['cookiesInjected'].length}"; puts "COUNT #{c.count['total']}"`] },
-  { id: "perl", check: has("perl"), validate: validates.injected, run: (base, token, up) => [
+  { id: "perl", check: hasPerl, validate: validates.injected, run: (base, token, up) => [
       "perl", `-I${SDK_DIR}/perl`, "-MReadCookiesClient", "-e",
       `my $c = ReadCookiesClient->new(base_url => ${JSON.stringify(base)}, token => ${JSON.stringify(token)}); ` +
       `my $r = $c->request({ url => ${JSON.stringify(up + "/probe")} }); ` +
       `print "OK $r->{status} ", scalar(@{ $r->{cookiesInjected} }), "\n";`] },
 
-  { id: "bash", validate: validates.countBody, check: has("bash"), run: (base, token, up) => [
+  { id: "bash", validate: validates.countBody, check: hasBash, run: (base, token, up) => [
       "bash", "-c",
       `curl -s -X POST ${base}/v1/cookies/count -H "content-type: application/json" ` +
       `-H "authorization: Bearer ${token}" --data-binary '{"browser":"chrome"}'`] },
-  { id: "zsh", validate: validates.countBody, check: has("zsh"), run: (base, token, up) => [
+  { id: "zsh", validate: validates.countBody, check: hasZsh, run: (base, token, up) => [
       "zsh", "-c",
       `curl -s -X POST ${base}/v1/cookies/count -H "content-type: application/json" ` +
       `-H "authorization: Bearer ${token}" --data-binary '{"browser":"chrome"}'`] },
@@ -111,7 +120,10 @@ EOT
       "bash", "-c",
       `set -e; T=${tmp}/c; mkdir -p $T; ` +
       `cc ${join(SDK_DIR, "c", "read_cookies_client.c")} -o $T/rcc && ` +
-      `READ_COOKIES_BASE_URL=${base} $T/rcc`] },
+      // the C client shells out to curl and reads the token itself: without
+      // READ_COOKIES_TOKEN it would only find one in ~/.read-cookies/token,
+      // which the hermetic CI home deliberately does not have.
+      `READ_COOKIES_TOKEN=${token} READ_COOKIES_BASE_URL=${base} $T/rcc`] },
   { id: "cpp", check: has("c++"), run: (base, token, tmp) => [
       "bash", "-c",
       `set -e; T=${tmp}/cpp; mkdir -p $T; ` +
@@ -194,6 +206,10 @@ await mapPool(CASES, 4, async (c, i) => {
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
     const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
+    // Without an 'error' listener a spawn failure (ENOENT) is an uncaught
+    // 'error' event and takes down the whole harness; a missing binary
+    // belongs here as one failing case, never as a dead run.
+    child.on("error", (err) => { clearTimeout(timer); resolve({ status: 127, stdout, stderr: stderr + String(err) }); });
     child.on("close", (status) => { clearTimeout(timer); resolve({ status: status ?? 1, stdout, stderr }); });
   });
   const out = (result.stdout ?? "") + (result.stderr ?? "");
@@ -219,7 +235,8 @@ await mapPool(BUILD_CASES, 2, async (c) => {
       child.stdout.on("data", (d) => (out += d));
       child.stderr.on("data", (d) => (out += d));
       const timer = setTimeout(() => child.kill("SIGKILL"), 120000);
-      child.on("close", (status) => { clearTimeout(timer); resolve({ status: status ?? 1 }); });
+      child.on("error", (err) => { clearTimeout(timer); code = 127; out += String(err); resolve(); });
+      child.on("close", (status) => { clearTimeout(timer); code = status ?? 1; resolve(); });
     });
     const ok = code === 0 && out.includes("total") && !out.includes("VERIFICATION_SECRET");
     if (ok) { pass++; console.log(`pass: ${c.id} (build+run)`); }
