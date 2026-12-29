@@ -53,7 +53,10 @@ export const PALETTES: Record<ColorScheme, Palette> = {
     text: "#101820",
     textMuted: "#54636f",
     accent: "#0b7a61",
-    accentDim: "#12a184",
+    // dim is the small-text variant (12px step numbers, source citations):
+    // #12a184 on #f6f8fa is 3.25:1, below AA; this is 4.7:1 and still reads
+    // as the same teal against the light surface.
+    accentDim: "#0d7d64",
     warn: "#8a5a00",
     danger: "#b02f2f",
     codeBg: "#f0f4f8",

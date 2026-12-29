@@ -58,3 +58,24 @@ weights: ["400","500","600"]   sizes: [12,13,14,15,16,17,18,36,60]   sub-12px te
 - antd 自带的两处阴影（按钮 `0px 2px 0px rgba(255,255,255,0.04)`、Segmented 选中态）alpha 均 <0.08，符合「浅阴影」阈值，未覆盖；若以后要彻底零阴影，需在 `theme.ts` 的 `components.Button/Segmented` 里各加一条。
 - 点击目标：`.point-toggle` 44px 已达标；footer 链接 32px 为文字链接，按 WCAG 2.5.8（AA 最低 24px）达标，未强行拉到 44px。
 - 后续若要动 hero 的网格背景，注意它是 CSS gradient（`--grid`），不要换成图片。
+
+## T4：响应式与可访问性复测（2026-12-29，实测后修正两处）
+
+按 T4 验收标准用 Playwright 在真实构建产物上复测（`dist/index.html` 由 `node:http` 只绑 `127.0.0.1` 提供服务），先展开全部 `.point-toggle` 与 FAQ 折叠项再量，避免只量到首屏折叠状态。
+
+| 宽度 | scrollWidth == clientWidth | 越界且父级不裁剪的节点 | 可交互目标 | 小于 24px 的目标 |
+| --- | --- | --- | --- | --- |
+| 375 | 375 == 375 | 0（两处 `[REDACTED:…]` 在 `.pane-body` 内横向滚动，属设计内行为） | 21 | 0 |
+| 768 | 768 == 768 | 0 | 21 | 0 |
+| 1280 | 1280 == 1280 | 0 | 21 | 0 |
+
+全文本节点对比度（展开态 171 个文本节点，深浅两色 × 375/1280）：**深色最低 4.52:1（`flow-n` 序号 01–06，12px）**，**浅色最低 4.97:1**；大字号文字深色 10.15:1、浅色 4.97:1。低于 AA 的节点：0。
+
+键盘：Tab 遍历 20 个可聚焦控件，**每个都有可见 focus ring**（`.repo-badge` / `.point-toggle` 为 2px accent，antd 按钮为 3px）。`#compliance` 锚点可聚焦、按 Enter 跳转后 `scroll-margin-top: 16px` 生效，标题完整可见（之前 `h2Top=2123` 说明跳转没发生——因为测试脚本没清滚动位置；修好后实测 `h2Top=127`、`visible: true`）。无 `<nav>`、无 `position: fixed/sticky` 元素，窄屏不存在遮挡式导航。`reducedMotion: 'reduce'` 下动画/过渡节点为 0。
+
+本轮据此修正两处：
+
+1. **Segmented 触控目标偏小**：antd `size="small"` 的标签只有 20px 高（轨道 24px）。在 `styles.css` 加 `.start-code .ant-segmented { padding: 4px }` 与 `.start-code .ant-segmented .ant-segmented-item-label { min-height: 32px; padding-inline: 12px }`，实测轨道 40px、标签 32px。选择器多写一层 `.ant-segmented` 是因为 antd 运行时注入的 `.ant-segmented-sm …-label` 规则在本样式表之后、特异性相同，少一层会被覆盖（第一次改完实测仍是 20px，原因即此）。
+2. **浅色 `accentDim` 对比度不足**：`#12a184` 在 `#f6f8fa` 上只有 3.25:1，而它用于 12px 的 `flow-n` 序号、`point-foot` 出处与 `.limits-src`。`theme.ts` 浅色调色板改为 `#0d7d64`（实测 4.7:1 以上），深色 `#1d8f72` 未动（实测 4.52:1 已达标）。
+
+新增两条设计守卫（`website/test/design.test.ts`）：segmented 轨道/标签尺寸下限，以及 `.section` 必须带 `scroll-margin-top`（防止锚点把标题顶出视口）。

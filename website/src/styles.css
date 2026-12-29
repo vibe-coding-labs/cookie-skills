@@ -191,6 +191,9 @@ a:hover {
 .section {
   padding: 80px 0;
   border-top: 1px solid var(--border);
+  /* anchor jumps land on the section's top padding, not under it, so the
+     heading stays fully visible after clicking "看合规是怎么做到的" */
+  scroll-margin-top: 16px;
 }
 
 .section:first-of-type {
@@ -498,6 +501,22 @@ a:hover {
   border-radius: 12px;
   overflow: hidden;
   background: var(--surface);
+}
+
+/* antd's small segmented is 20px tall on the label; on a phone that is a
+   thumb-hostile switch. Pad the track and the label to a 40px hit area and
+   keep the same look. The extra `.ant-segmented` in the selector is needed
+   because antd injects its own `.ant-segmented-sm ...-label` rule at runtime,
+   after this stylesheet, with equal specificity. */
+.start-code .ant-segmented {
+  padding: 4px;
+}
+
+.start-code .ant-segmented .ant-segmented-item-label {
+  display: grid;
+  place-items: center;
+  min-height: 32px;
+  padding-inline: 12px;
 }
 
 .flow {
