@@ -16,7 +16,7 @@
 
 让 Agent 用这台 Mac 上各浏览器**已保存的登录态**直接发 HTTP 请求：Cookie 只在工具进程内解密并按域名作用域注入，**Agent 只拿到响应**——默认接触不到任何 Cookie 名/值，也不落日志、不经手明文。仅当用户明确要求时，才保留显式导出 Cookie 值的能力。
 
-📣 **产品官网：** [https://vibe-coding-labs.github.io/cookie-skills/](https://vibe-coding-labs.github.io/cookie-skills/) —— 它是什么、解决哪些问题，以及构成数据合规叙事的七条不变式（每条都能追溯到 [docs/security.md](read-cookies/docs/security.md)）。站点由 [`.github/workflows/website.yml`](.github/workflows/website.yml) 构建部署；本仓库的 Pages 可用性每次运行现场判定（见下）。
+📣 **产品官网：** [https://vibe-coding-labs.github.io/cookie-skills/](https://vibe-coding-labs.github.io/cookie-skills/) —— 它是什么、解决哪些问题，以及构成数据合规叙事的七条不变式（每条都能追溯到 [docs/security.md](read-cookies/docs/security.md)）。站点由 [`.github/workflows/website.yml`](.github/workflows/website.yml) 在每次推送到 `main` 且改动涉及 `website/` 时自动重新部署。
 
 ## 安装
 
@@ -61,7 +61,7 @@ node src/cli.ts send --url https://api.github.com/user
 
 官网源码在 [`website/`](website)：Vite + React 19 + Ant Design 6，TypeScript strict，完全自包含（无 CDN、无 web font、任何外部请求都没有；`npm run build` 的最后一步会扫描构建产物，发现任何远端引用就失败）。发布地址 <https://vibe-coding-labs.github.io/cookie-skills/>。
 
-**私有**仓库使用 GitHub Pages 需要 Pro/Enterprise 套餐。因此工作流先探测 Pages API：不可用时该作业带 API 原文失败，并把构建产物保留为 `website-dist` artifact，而不是假装部署成功。要让 URL 真正上线，三选一：把仓库改为公开、把 `website/dist` 发布到一个公开仓库、或升级套餐后重跑工作流。
+**私有**仓库使用 GitHub Pages 需要 Pro/Enterprise 套餐，因此工作流在部署前先探测 Pages API：不可用时该作业带 API 原文失败，并把构建产物保留为 `website-dist` artifact，而不是假装部署成功。本仓库现已公开，探测直接通过、部署正常执行；若将来改回私有，同样三选一：把仓库改为公开、把 `website/dist` 发布到一个公开仓库、或升级套餐后重跑工作流。
 
 ```bash
 cd website
@@ -173,7 +173,7 @@ npm run verify:sdk # 对装有工具链的语言做真实 daemon 实测
 
 ## 凭据扫描
 
-每次 push 与 pull request 都会跑 [`.github/workflows/secret-scan.yml`](.github/workflows/secret-scan.yml)：用 [gitleaks](https://github.com/gitleaks/gitleaks) 8.28.0 配合仓库内的 [`.gitleaks.toml`](.gitleaks.toml) 扫**完整 git 历史**。配置保留全部默认规则，只按「文件 **且** 字面量」双重锚定放行两处测试夹具（`test/platform2.test.ts` 的 jwt.io 示例 token、`test/platform19.test.ts` 的合成 `s3cr3t-` 假值）——真实凭据出现在任何其它位置依然会让 CI 失败。公开前对全部 36 个提交的审计结论见 [`docs/audits/2026-12-29-public-repo-secret-audit.md`](docs/audits/2026-12-29-public-repo-secret-audit.md)。
+每次 push 与 pull request 都会跑 [`.github/workflows/secret-scan.yml`](.github/workflows/secret-scan.yml)：用 [gitleaks](https://github.com/gitleaks/gitleaks) 8.28.0 配合仓库内的 [`.gitleaks.toml`](.gitleaks.toml) 扫**完整 git 历史**。配置保留全部默认规则，只按「文件 **且** 字面量」双重锚定放行两处测试夹具（`test/platform2.test.ts` 的 jwt.io 示例 token、`test/platform19.test.ts` 的合成 `s3cr3t-` 假值）——真实凭据出现在任何其它位置依然会让 CI 失败。公开前对全部 37 个提交的审计结论见 [`docs/audits/2026-12-29-public-repo-secret-audit.md`](docs/audits/2026-12-29-public-repo-secret-audit.md)。
 
 ## License
 

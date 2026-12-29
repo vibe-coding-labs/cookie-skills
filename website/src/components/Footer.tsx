@@ -7,7 +7,7 @@ export function Footer() {
       <div className="container">
         <div>
           <span style={{ color: "var(--text)", fontWeight: 600 }}>read-cookies</span>{" "}
-          <span>· 让 AI 用上你的 Cookie，却永远看不到它 · MIT License</span>
+          <span>· 让 AI 用上你的 Cookie，却永远看不到它 · Apache-2.0 License</span>
         </div>
         <div style={{ display: "flex", gap: 20, flexWrap: "wrap", alignItems: "center" }}>
           <a href={WEBSITE_SOURCE} target="_blank" rel="noopener noreferrer">

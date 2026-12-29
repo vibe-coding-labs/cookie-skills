@@ -16,7 +16,7 @@
 
 Let your AI agents reuse the **saved login sessions** of the browsers on this Mac to make HTTP requests: cookies are decrypted inside the tool process and injected with per-request domain scoping — **the agent only gets the response**. By default it never sees any cookie name or value, and nothing lands in logs or leaves the process. Explicitly exporting cookie values remains available, but only when the user asks for it.
 
-📣 **Product site:** [cookie-skills 官网](https://vibe-coding-labs.github.io/cookie-skills/) — what the tool is, which problems it closes, and the seven invariants that make up its data-compliance story (each one traceable to [docs/security.md](read-cookies/docs/security.md)). The site is built and deployed by [`.github/workflows/website.yml`](.github/workflows/website.yml); Pages availability for this repository is checked per run (see the note below).
+📣 **Product site:** [cookie-skills 官网](https://vibe-coding-labs.github.io/cookie-skills/) — what the tool is, which problems it closes, and the seven invariants that make up its data-compliance story (each one traceable to [docs/security.md](read-cookies/docs/security.md)). Built and deployed by [`.github/workflows/website.yml`](.github/workflows/website.yml) on every push to `main` that touches `website/`.
 
 ## Install
 
@@ -61,7 +61,7 @@ node src/cli.ts send --url https://api.github.com/user
 
 The landing site lives in [`website/`](website) — Vite + React 19 + Ant Design 6, TypeScript strict, self-contained (no CDN, no web font, no external request of any kind; `npm run build` ends with a guard that scans the built output and fails on any remote reference). Published at <https://vibe-coding-labs.github.io/cookie-skills/>.
 
-GitHub Pages for a **private** repository requires a Pro/Enterprise plan. The workflow therefore probes the Pages API first: if Pages is unavailable it fails that job with the API's own message and keeps the built site as the `website-dist` artifact, instead of pretending to deploy. To get the URL live, either make the repository public, publish `website/dist` to a public repository, or upgrade the plan and re-run the workflow.
+GitHub Pages for a **private** repository requires a Pro/Enterprise plan, so the workflow probes the Pages API before deploying: if Pages is unavailable it fails that job with the API's own message and keeps the built site as the `website-dist` artifact, instead of pretending to deploy. The repository is public today, so the probe passes and the deploy runs; should it ever go private again, the same three remedies apply — make it public, publish `website/dist` to a public repository, or upgrade the plan and re-run the workflow.
 
 ```bash
 cd website
@@ -175,7 +175,7 @@ npm run verify:sdk # live-verify SDKs against a real daemon where a toolchain ex
 
 ## Security scanning
 
-Every push and pull request runs [`.github/workflows/secret-scan.yml`](.github/workflows/secret-scan.yml): [gitleaks](https://github.com/gitleaks/gitleaks) 8.28.0 over the **full git history** with the repository's [`.gitleaks.toml`](.gitleaks.toml). The config keeps every default rule and only allow-lists two test fixtures by file **and** literal (the jwt.io sample token in `test/platform2.test.ts`, a synthetic `s3cr3t-` cookie value in `test/platform19.test.ts`) — a real credential anywhere else still fails the build. The pre-publication audit of all 36 commits is recorded in [`docs/audits/2026-12-29-public-repo-secret-audit.md`](docs/audits/2026-12-29-public-repo-secret-audit.md).
+Every push and pull request runs [`.github/workflows/secret-scan.yml`](.github/workflows/secret-scan.yml): [gitleaks](https://github.com/gitleaks/gitleaks) 8.28.0 over the **full git history** with the repository's [`.gitleaks.toml`](.gitleaks.toml). The config keeps every default rule and only allow-lists two test fixtures by file **and** literal (the jwt.io sample token in `test/platform2.test.ts`, a synthetic `s3cr3t-` cookie value in `test/platform19.test.ts`) — a real credential anywhere else still fails the build. The pre-publication audit of all 37 commits is recorded in [`docs/audits/2026-12-29-public-repo-secret-audit.md`](docs/audits/2026-12-29-public-repo-secret-audit.md).
 
 ## License
 

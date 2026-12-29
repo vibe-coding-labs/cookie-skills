@@ -23,7 +23,7 @@ export function Hero() {
       <div className="container" style={{ position: "relative" }}>
         <Space size={8} style={{ marginBottom: 20 }}>
           <Tag style={{ margin: 0, background: "transparent", borderColor: VARS.accent, color: VARS.accent }}>
-            开源 · MIT
+            开源 · Apache-2.0
           </Tag>
           <Tag style={{ margin: 0, background: "transparent", borderColor: VARS.border, color: VARS.textMuted }}>
             Node ≥ 22.18 · 零运行时依赖

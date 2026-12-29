@@ -30,17 +30,18 @@ npm run preview    # 本地预览 dist/
 2. **pages-availability** —— 先 `GET /repos/{repo}/pages`，再 `POST` 创建（`build_type: "workflow"`）；失败时把 HTTP 码、API 原文、仓库可见性写进 job summary，并给出三种解法，然后该 job 失败（不假装部署成功）；
 3. **deploy** —— 只有 `pages-availability` 判定可用时才跑：configure-pages → upload-pages-artifact → deploy-pages，`environment: github-pages`。
 
-### 私有仓库 + 免费套餐的限制
+### 线上地址
 
-GitHub Pages 对**私有**仓库需要 Pro / Enterprise 套餐。本仓库（`vibe-coding-labs/cookie-skills`）是私有且 org 为免费套餐，所以：
+站点已上线：<https://vibe-coding-labs.github.io/cookie-skills/>（GitHub Pages，`build_type: workflow`，强制 HTTPS）。
+每次推送到 `main` 且改动命中 `website/**` 或本工作流文件时自动重新部署；也可在 Actions 页面手动 `workflow_dispatch` 触发。
 
-- 用用户令牌 `POST /repos/{repo}/pages` → `422 Your current plan does not support GitHub Pages for this repository.`
-- 工作流里的 `GITHUB_TOKEN` 即使给了 `pages: write` 仍然 `403 Resource not accessible by integration` —— 这不是权限配置问题。
+### 历史注记：私有仓库 + 免费套餐曾阻塞 Pages
 
-要让 <https://vibe-coding-labs.github.io/cookie-skills/> 真正上线，三选一：
+2026-12-29 之前本仓库是**私有**的，而 GitHub Pages 对私有仓库需要 Pro / Team / Enterprise 套餐，于是：
 
-1. 把仓库改为 Public；
-2. 把 `website/dist` 发布到一个公开仓库（同 org 的 `vibe-speak-website` 用同一套三件套可正常部署）；
-3. 升级套餐后重跑工作流。
+- 用户令牌 `POST /repos/{repo}/pages` → `422 Your current plan does not support GitHub Pages for this repository.`
+- 工作流里的 `GITHUB_TOKEN` 即使给了 `pages: write` 仍返回 `403 Resource not accessible by integration` —— 不是权限配置问题。
 
-在此之前，构建产物仍可从 Actions 运行的 `website-dist` artifact 下载预览。
+`pages-availability` 作业就是为这种情况写的：探测失败时把 HTTP 码、API 原文、仓库可见性写进 job summary 并明确失败，而不是假装部署成功。仓库转为公开后同一条流水线无需改动即通过（run [52440295144](https://github.com/vibe-coding-labs/cookie-skills/actions/runs/52440295144)，三个 job 全 success）。
+
+如果将来仓库改回私有，三种解法仍适用：改回 Public、把 `dist` 发布到公开仓库、或升级套餐后重跑工作流。构建产物始终会作为 `website-dist` artifact 保留，可直接下载预览。
